@@ -1,0 +1,178 @@
+# Panes — every terminal on one screen, inside the Nazar window
+
+> The design of the terminal module. Its work packages are N-WP22 – N-WP29 in
+> [PROJECT.md](PROJECT.md) §6, and their log is §8 there. *Panes* is a working name: the
+> word *workspace* already means the canvas's arrangement in `packages/ui/src/workspace.ts`.
+
+*Parked on 2026-10-22 by the maintainer, described on 2026-10-27, started on 2026-10-29 on
+the `panes` branch. The proposed answers below were accepted when the work was started.*
+
+**What it is.** One screen that holds every terminal at once, each shrunk to fit. A new
+terminal joins the grid and the others resize to make room for it, so nothing has to be
+placed or sized by hand — but everything can be: a terminal is dragged by its title bar onto
+another one's place, and resized from its edges and corners while its neighbours give way.
+Inside a project tab, a new terminal starts in that project's folder. The canvas already shows
+which agent and which subagent is running; this screen holds the terminals they run in, so
+the picture and the work are in one window instead of a window per project.
+
+**Why it is wanted.** Working on several projects today means opening a terminal per project
+by hand, changing into its folder, and arranging the windows. Nazar can already tell you
+which session needs you, but it cannot show you that session's terminal.
+
+**Why it is parked rather than built.** It breaks the sentence PROJECT.md opens with: *"It
+watches. It does not launch, control, or answer permission prompts."* A terminal pane spawns a
+shell, so the program that owns it launches processes — and, with the switches below turned
+on, agents — while §2 lists "a launcher, session manager" under what Nazar **is not**. That
+line is not wrong; it describes the monitor. So the workspace is a **separate module** with
+its own rules, and the monitor stays exactly what it is.
+
+### Decided (maintainer, 2026-10-27)
+
+- **Embedded, not external.** The point is seeing all of them on one screen, which separate
+  windows of the user's own terminal cannot give.
+- **The grid lays itself out, and the hand can override it.** It has no gaps and no overlaps,
+  and it re-tiles on every terminal that opens or closes. On top of that:
+  - **Move.** A terminal is dragged by its title bar and dropped on another; the two swap
+    places.
+  - **Resize.** Any edge or corner can be dragged. Every edge is a border shared with a
+    neighbour, so whatever one terminal gains its neighbours lose by the same amount, and the
+    screen stays full. A corner moves two borders at once.
+- **Smaller means fewer columns, not a smaller font.** A terminal that shrinks keeps its font
+  and reflows: its pseudo-terminal is resized to fewer columns and rows.
+- **Both arrangements.** The grid can be a view of its own beside the canvas, or share the
+  window with it; the user switches between the two.
+- **The working directory is the project tab's folder.**
+- **What a terminal runs is a setting.** An empty shell by default. One switch starts `claude`
+  in every new terminal, another starts `codex` instead; turning one on turns the other off.
+  Both are off on install, because with either one on, Nazar starts agents and not only
+  shells.
+
+### Answers to what was left open (proposed 2026-10-27, accepted 2026-10-29)
+
+**1. Where it lives: in the desktop shell, off on install, with a page of its own.** Today the
+window's one webview navigates to the canvas the Node server serves
+(`apps/desktop/src/boot.rs`). The grid cannot ride on that page without shipping terminal code
+to every browser-mode user, so it is the shell's own page, built from the shell's own assets,
+and the npm package does not change by a byte. How the two pages share one window — a child
+webview beside the canvas, or a shell page that frames it — is the work package's first
+measurement. A separate application was considered and dropped: it would repeat the server
+management, the tray and the single-instance guard the shell already has, for nothing.
+
+**2. Sizes: a split tree, automatic until the hand touches it.**
+- The layout is a tree of splits with ratios — what tmux, WezTerm, Windows Terminal and
+  Terminator all use. Shared borders fall out of it; a swap exchanges two leaves; a corner
+  drag changes two ratios at once.
+- **While no size in a tab has been set by hand**, a new terminal rebuilds the tab as an even
+  grid, as square as the count allows, so every terminal resizes — the behaviour described
+  above. **Once one has**, a new terminal splits the largest terminal along its longer side
+  and every other keeps the size it was given. Closing a terminal gives its space to its
+  sibling. An explicit *even out* action returns the tab to automatic; nothing does it
+  silently.
+- **The floor is 80 × 24.** Codex documents 80 × 24 as its TUI's minimum; Claude Code documents
+  none, but there are reports of it rendering broken on narrow terminals and of a render loop
+  at a very small width. A drag stops when a neighbour reaches the floor. **Below the floor a
+  terminal is scaled, not reflowed**: its pseudo-terminal stays at 80 × 24 and the pane draws
+  it smaller, so twelve terminals still fit on one screen without breaking the agents inside
+  them. Double-clicking a title bar zooms one terminal to the whole grid and back. Both numbers
+  are measured with Claude Code and Codex before the work package lands.
+- **A resize reaches the pseudo-terminal once, when the drag ends.** During the drag the pane
+  is scaled. On Windows there are reports of Claude Code repeating earlier output after a
+  console resize, so every resize Nazar can avoid is one it does not cause.
+- **The arrangement is remembered per tab, in the shell's `desktop.json`**: the tree, the
+  ratios and each terminal's folder — never its contents. The panes belong to the shell, not
+  to the browser, so they do not go into `localStorage` with the canvas's arrangement. On the
+  next start the terminals come back as fresh shells in their folders — **never as agents**,
+  even with a switch on, because a program that starts agents by itself at login is a
+  launcher — and only when the grid is first shown, not when the tray starts with Windows.
+
+**3. Card and terminal: linked both ways, through the process tree.**
+- A Claude card carries a pid. When that pid's ancestor chain contains a pane's shell —
+  `nazar_shell::proc::ancestors`, from the same snapshot the jump already takes — the session
+  runs in that pane. This also links a `claude` typed into a plain shell by hand.
+- A Codex card has no pid (PROJECT.md §4). A `codex` process under a pane is matched to a
+  rollout by folder and start time, and the link is drawn only when exactly one rollout
+  matches; otherwise there is no link, because an unknown link is a state and not a guess.
+- The jump becomes *show this pane* for linked sessions. The pane's title bar carries the
+  card's name and bead, and a pane whose session waits for permission gets the same ring its
+  card does. All of it is metadata the monitor already has — `waitingFor` from
+  `claude agents --json` — so no terminal byte is read to know a session needs you.
+
+**4. Tabs: a terminal belongs to the tab it was opened in.**
+- A project tab shows its own terminals and opens new ones in its folder. The **All** tab
+  (`ALL_TAB` in `packages/ui/src/workspace.ts`) and manual tabs open new ones in the home
+  folder.
+- **All shows every terminal**, each title naming its tab. A pseudo-terminal has one size, so
+  a terminal reflows only in its own tab; anywhere else it is drawn scaled into its slot. A
+  view switch therefore never resizes a pseudo-terminal.
+
+**5. Lifetime: the shell owns the terminals, and they end with it.**
+- Closing a pane ends its shell and everything under it. If the pane is linked to a running
+  agent, Nazar asks first and names it.
+- Hiding the window to the tray keeps them running: the window is a view, the shell process
+  owns the terminals.
+- Quitting Nazar ends them all, after one confirmation that lists the running agents. No
+  daemon outlives Nazar in the first version — on Windows there is no tmux to lean on, and a
+  daemon is a second long-lived program to install and trust. It can be a later entry.
+- A crash must not leave orphans burning quota. On Windows every terminal goes into a Job
+  Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`; the acceptance test is killing `nazar.exe`
+  from Task Manager and finding no `claude` or `codex` left. Linux and macOS use their own
+  equivalent.
+
+**6. Platforms: Windows first, on blocks that are not Windows-only.** Like the shell and the
+jump, it is built and accepted on Windows first. Every block below is cross-platform, so
+Linux — the maintainer's laptop — is a CI job and a renderer check, not a port.
+
+**Still open:** the module's name; the two floor numbers, measured; how the two pages share
+the window, measured in N-WP22.
+
+### Building blocks (surveyed 2026-10-27)
+
+- **Pseudo-terminal: [`portable-pty`](https://github.com/wezterm/wezterm/tree/main/pty)**
+  (MIT, from WezTerm; ConPTY on Windows, resize supported), used directly. `tauri-plugin-pty`
+  is too young to depend on: its docs.rs build failed at 0.1.0.
+- **Transport: one Tauri [`Channel`](https://v2.tauri.app/develop/calling-frontend/) per
+  terminal**, raw bytes, reads coalesced. Tauri's own docs put events at small JSON payloads
+  and channels at ordered streams. The bytes go from Rust to the grid page and nowhere else.
+- **Renderer: xterm.js**, bundled into the shell's assets. Version 6.0.0 removed the canvas
+  renderer, leaving WebGL or the DOM. Chromium and WebKit have capped live WebGL contexts per
+  process and drop the oldest past the cap (16 in the sources found, which are old — measure
+  on WebView2), so WebGL goes to the visible, larger terminals and the rest fall back to the
+  DOM on `onContextLoss`. On Linux, Tauri documents WebKitGTK graphics-driver problems, so the
+  DOM renderer is the safe default there until measured.
+- **Layout: written by hand**, as the rest of Nazar's layout is. The libraries found are
+  React-only (react-mosaic), or built around tabbed dock groups rather than a gapless grid
+  (dockview, golden-layout). react-mosaic's tree of splits is the data model to follow.
+
+### Prior art (surveyed 2026-10-27)
+
+Many tools run several agent CLIs side by side; none was found doing all of this. The closest:
+
+| Project | License · platform | What to take | What to avoid |
+|---|---|---|---|
+| Termspire (eraycoskunai) | MIT · Electron, Windows-first | Auto grid, drag to swap, per-pane folder and start command — the closest to this entry | Status read by regex from terminal output, which the metadata rule forbids; a young project |
+| OpenCove (DeadWaveWave) | MIT · Electron, Windows build | A worker process owns the pseudo-terminals and windows attach to it with a snapshot and a replay | Free canvas placement instead of a grid; status needs hooks installed |
+| MulmoTerminal (receptron) | MIT · Node + browser | A grid of sessions coloured by state; a default-agent setting | tmux for persistence; Windows unconfirmed |
+| AgentTerm (haibindev) | MIT · Electron, Windows | Fixed 1×1 – 4×4 grids | Fixed shapes, no shared-border resize |
+| cmux (manaflow) | GPL-3.0 · macOS only | A ring around the pane that needs you | — |
+| ccmanager (kbwo) | MIT · terminal UI, Windows | Proof that pseudo-terminals without tmux work on Windows | Sessions die with the app, by design |
+| Paradev, formerly Superset | Elastic License 2.0 (source-available, not open source) · no Windows | A pseudo-terminal daemon that survives restarts | — |
+
+Interaction references outside the agent space: Terminator (drag a title bar onto another
+pane to swap), tmux (`select-layout tiled` as *even out*), Wave Terminal (many blocks in one
+webview window). Claude Squad, agent-deck and Uzi assume tmux and so do not run natively on
+Windows.
+
+**What none of them does, as far as surveyed:** resizing from corners with every neighbour
+giving way; a read-only monitor canvas and a terminal grid in one window on Windows; knowing
+which pane needs you without installing hooks and without reading terminal output.
+
+### What it inherits — the monitor must not change
+
+- `npx @xfurqan0/nazar` and browser mode never spawn anything. The npm package keeps zero
+  runtime dependencies and ships no terminal code.
+- Terminal bytes never pass through the Node server, never reach the SSE wire, and are never
+  parsed into state. A pane shows everything an agent prints; the monitor still reads none of
+  it, and "metadata only" holds for everything Nazar itself stores or draws.
+- The name is taken. `packages/ui/src/workspace.ts` already means the browser-local arrangement
+  of tabs and cards, so the module needs another name, or every document has to say which
+  workspace it means.
