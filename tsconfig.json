@@ -3,6 +3,7 @@
   "references": [
     { "path": "packages/core" },
     { "path": "packages/server" },
-    { "path": "packages/ui" }
+    { "path": "packages/ui" },
+    { "path": "packages/panes" }
   ]
 }

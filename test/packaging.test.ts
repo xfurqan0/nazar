@@ -19,7 +19,7 @@
  * it on three platforms already.
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -29,6 +29,7 @@ const root = path.join(here, '..');
 
 interface Manifest {
   readonly name?: string;
+  readonly private?: boolean;
   readonly version?: string;
   readonly bin?: Readonly<Record<string, string>>;
   readonly workspaces?: readonly string[];
@@ -88,4 +89,36 @@ test('the published package still has no runtime dependency', () => {
   // visible sign of one arriving.
   assert.deepEqual(manifest.dependencies ?? {}, {});
   assert.deepEqual(rootEntry?.dependencies ?? {}, {});
+});
+
+test('the panes module never reaches the published package', () => {
+  // N-WP23. `packages/panes` is the desktop shell's terminal grid, and `docs/PANES.md`
+  // promises the npm package does not change by a byte for it: browser mode ships no
+  // terminal code. Being a workspace is what lets it build and test with the rest, and
+  // it also puts it one `import` away from the bundle — so the import is what is checked.
+  const panes = read<Manifest>('packages', 'panes', 'package.json');
+  assert.equal(panes.private, true, '@nazar/panes must stay private');
+
+  const shipped = ['packages/core/src', 'packages/server/src', 'packages/ui/src', 'packages/ui/web', 'bin'];
+  const files: string[] = ['scripts/build-package.mjs', 'packages/ui/build.mjs'];
+  for (const dir of shipped) {
+    for (const entry of readdirSync(path.join(root, ...dir.split('/')), { recursive: true })) {
+      const name = String(entry).replaceAll('\\', '/');
+      if (/\.(?:[cm]?[jt]s|html)$/u.test(name)) files.push(`${dir}/${name}`);
+    }
+  }
+  assert.ok(files.length > 50, `only ${files.length} shipped sources were found to check`);
+  for (const file of files) {
+    const text = readFileSync(path.join(root, ...file.split('/')), 'utf8');
+    assert.ok(
+      !/@nazar\/panes|packages\/panes/u.test(text),
+      `${file} reaches the panes module, which would put it in the npm package`,
+    );
+  }
+
+  for (const workspace of manifest.workspaces ?? []) {
+    if (workspace === 'packages/panes') continue;
+    const own = read<Manifest>(...workspace.split('/'), 'package.json');
+    assert.equal(own.dependencies?.['@nazar/panes'], undefined, `${workspace} depends on @nazar/panes`);
+  }
 });

@@ -42,7 +42,8 @@
   "workspaces": [
     "packages/core",
     "packages/server",
-    "packages/ui"
+    "packages/ui",
+    "packages/panes"
   ],
   "scripts": {
     "build": "tsc --build && node packages/ui/build.mjs && node scripts/build-package.mjs",

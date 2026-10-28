@@ -1,0 +1,12 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": true,
+    "rootDir": "src",
+    "outDir": "dist",
+    "tsBuildInfoFile": "dist/.tsbuildinfo",
+    "types": []
+  },
+  "//": "N-WP23: `types` is empty on purpose. The tree is pure — no DOM, no Node — and the build is where that is checked: a `process` or a `document` in `src/` fails to compile here instead of being noticed in review.",
+  "include": ["src/**/*.ts"]
+}

@@ -1,0 +1,23 @@
+{
+  "name": "@nazar/panes",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Nazar panes: the split tree a grid of terminals is laid out by. Pure: no DOM, no Node.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/tree.js",
+  "types": "./dist/tree.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/tree.d.ts",
+      "default": "./dist/tree.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc --build",
+    "test": "node --import tsx --test test/tree.test.ts"
+  }
+}
