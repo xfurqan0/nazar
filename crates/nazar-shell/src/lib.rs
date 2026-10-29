@@ -1,6 +1,6 @@
 //! The decisions the desktop shell has to make, with no platform API in sight.
 //!
-//! Three questions, and none of them needs a window handle, a process handle or a running
+//! Five questions, and none of them needs a window handle, a process handle or a running
 //! Tauri application to answer:
 //!
 //! 1. **Is the Node on this machine new enough?** [`node`] parses what `node --version`
@@ -16,6 +16,10 @@
 //!    machine belongs to one process and the walk in [`proc`] therefore cannot tell them
 //!    apart.
 //!
+//! 5. **How does a terminal in the panes module start?** [`panes`] holds what N-WP24's
+//!    terminals decide before anything is spawned: the id, the folder, the shell by full
+//!    path, the pacing of their output, and where each webview may navigate.
+//!
 //! Keeping them here rather than in `apps/desktop` is not tidiness. It is what lets the
 //! whole of the jump ladder's reasoning be tested with fake data — a hand-written process
 //! table, a hand-written window list — on Windows, Ubuntu and macOS, on a runner with no
@@ -26,6 +30,7 @@
 #![forbid(unsafe_code)]
 
 pub mod node;
+pub mod panes;
 pub mod proc;
 pub mod rank;
 pub mod tabs;

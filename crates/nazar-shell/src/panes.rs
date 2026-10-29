@@ -1,0 +1,862 @@
+//! The decisions behind the panes module's terminals (N-WP24), with no pseudo-terminal in
+//! sight.
+//!
+//! `apps/desktop/src/panes.rs` opens a ConPTY, spawns a shell into it, puts the shell in a
+//! job object and streams its output to the panes page. Everything it has to *decide* on
+//! the way is here, so it can be tested with made-up paths and made-up clocks on three
+//! operating systems:
+//!
+//! * **which id a terminal gets** — [`TerminalTable`], ids that are never reused;
+//! * **which folder it starts in** — [`working_directory`], an existing absolute folder or
+//!   the home folder;
+//! * **which program it runs** — [`windows_shell`], `pwsh`, else Windows PowerShell, else
+//!   `cmd`, each by full path;
+//! * **how its output is paced** — [`Pacer`], at most one send per [`FRAME`] while busy;
+//! * **whether a size is one** — [`pty_size`];
+//! * **where each webview may go** — [`panes_may_navigate`] and [`canvas_may_navigate`].
+//!
+//! The module launches processes, which the monitor does not (`docs/PANES.md`), so none of
+//! this is reachable from `packages/` or the npm package.
+
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/* ------------------------------------------------------------------ *
+ * The terminal table
+ * ------------------------------------------------------------------ */
+
+/// The most terminals the shell keeps open at once.
+///
+/// Twelve fit on one 1080p screen (N-WP23), and the All tab shows every tab's terminals at
+/// once, so the number is several screens' worth. It is a bound and not a target: a page
+/// with a bug in a loop must run out of terminals long before the machine runs out of
+/// processes.
+pub const MAX_TERMINALS: usize = 64;
+
+/// Why a terminal could not be given an id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TableError {
+    /// [`MAX_TERMINALS`] are open or opening.
+    Full,
+    /// Four billion terminals have been opened in one run. Ids are never reused, so there
+    /// is no next one.
+    Exhausted,
+}
+
+impl std::fmt::Display for TableError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TableError::Full => write!(f, "{MAX_TERMINALS} terminals are already open"),
+            TableError::Exhausted => write!(f, "no terminal id is left in this run"),
+        }
+    }
+}
+
+/// A slot is reserved before the shell is spawned and filled after, so two pages opening
+/// terminals at once cannot both squeeze under the limit.
+#[derive(Debug)]
+enum Slot<T> {
+    Opening,
+    Open(T),
+}
+
+/// The open terminals, by id.
+///
+/// **Ids start at 1 and are never reused within a run.** A page that still holds the id of
+/// a terminal it closed — a write in flight, a resize at drag end — must reach nothing,
+/// never the terminal that happened to be opened next. So the counter only goes up, and a
+/// closed id answers "no terminal" for the rest of the run.
+#[derive(Debug)]
+pub struct TerminalTable<T> {
+    last: u32,
+    slots: BTreeMap<u32, Slot<T>>,
+}
+
+impl<T> Default for TerminalTable<T> {
+    fn default() -> Self {
+        TerminalTable {
+            last: 0,
+            slots: BTreeMap::new(),
+        }
+    }
+}
+
+impl<T> TerminalTable<T> {
+    /// Reserve the next id, counting it against [`MAX_TERMINALS`] until it is filled or
+    /// released.
+    pub fn reserve(&mut self) -> Result<u32, TableError> {
+        if self.slots.len() >= MAX_TERMINALS {
+            return Err(TableError::Full);
+        }
+        let id = self.last.checked_add(1).ok_or(TableError::Exhausted)?;
+        self.last = id;
+        self.slots.insert(id, Slot::Opening);
+        Ok(id)
+    }
+
+    /// Put the opened terminal in its reserved slot. `value` comes back when `id` was not
+    /// reserved, or was released meanwhile — the caller still owns it and must end it.
+    pub fn fill(&mut self, id: u32, value: T) -> Result<(), T> {
+        match self.slots.get_mut(&id) {
+            Some(slot @ Slot::Opening) => {
+                *slot = Slot::Open(value);
+                Ok(())
+            }
+            _ => Err(value),
+        }
+    }
+
+    /// Give up a reservation whose terminal never opened. An open terminal is left alone.
+    pub fn release(&mut self, id: u32) {
+        if matches!(self.slots.get(&id), Some(Slot::Opening)) {
+            self.slots.remove(&id);
+        }
+    }
+
+    /// An open terminal.
+    #[must_use]
+    pub fn get(&self, id: u32) -> Option<&T> {
+        match self.slots.get(&id) {
+            Some(Slot::Open(value)) => Some(value),
+            _ => None,
+        }
+    }
+
+    /// Take an open terminal out of the table. Its id is not handed out again.
+    pub fn remove(&mut self, id: u32) -> Option<T> {
+        match self.slots.get(&id) {
+            Some(Slot::Open(_)) => match self.slots.remove(&id) {
+                Some(Slot::Open(value)) => Some(value),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Every open terminal, taken out at once: a page that reloaded, or a shell quitting.
+    /// Reservations stay; their opener finds its slot gone or not and acts on that.
+    pub fn drain(&mut self) -> Vec<(u32, T)> {
+        let open: Vec<u32> = self
+            .slots
+            .iter()
+            .filter(|(_, slot)| matches!(slot, Slot::Open(_)))
+            .map(|(id, _)| *id)
+            .collect();
+        open.into_iter()
+            .filter_map(|id| self.remove(id).map(|value| (id, value)))
+            .collect()
+    }
+
+    /// Open terminals and reservations together, which is what the limit counts.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// Whether nothing is open or opening.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.slots.is_empty()
+    }
+}
+
+/* ------------------------------------------------------------------ *
+ * Size
+ * ------------------------------------------------------------------ */
+
+/// The widest pseudo-terminal the shell opens. ConPTY takes its size as a pair of `i16`,
+/// so anything past `i16::MAX` would wrap; a few thousand columns is already a screen no
+/// font can fill.
+pub const MAX_COLUMNS: u16 = 4096;
+
+/// The tallest, for the same reason.
+pub const MAX_ROWS: u16 = 2048;
+
+/// Check a size the page asked for. Zero is refused rather than rounded up: a page that
+/// measured a box of no size has a layout bug, and a terminal one column wide would hide it.
+pub fn pty_size(cols: u16, rows: u16) -> Result<(u16, u16), String> {
+    if cols == 0 || rows == 0 {
+        return Err(format!(
+            "a terminal of {cols} x {rows} has no room to draw in"
+        ));
+    }
+    if cols > MAX_COLUMNS || rows > MAX_ROWS {
+        return Err(format!(
+            "{cols} x {rows} is larger than the {MAX_COLUMNS} x {MAX_ROWS} a terminal may be"
+        ));
+    }
+    Ok((cols, rows))
+}
+
+/* ------------------------------------------------------------------ *
+ * The working directory
+ * ------------------------------------------------------------------ */
+
+/// Where a terminal starts, and whether that is where it was asked to start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkingDirectory {
+    /// The folder, or `None` when neither the request nor the home folder is one — the
+    /// spawn then leaves the choice to the operating system.
+    pub path: Option<PathBuf>,
+    /// True when the folder asked for was not used.
+    pub fell_back: bool,
+}
+
+/// The folder a terminal starts in: the one asked for when it is an **absolute path to an
+/// existing directory**, otherwise the home folder.
+///
+/// Absolute, because a relative path would be resolved against `nazar-desktop.exe`'s own
+/// current directory, which is wherever the shortcut or the startup entry happened to
+/// start it — a folder nobody chose. Existing, because ConPTY's `CreateProcessW` fails
+/// outright on a folder that is not there, and a pane that does not open is worse than one
+/// that opens at home. `is_dir` is handed in so the rule runs without a disk.
+#[must_use]
+pub fn working_directory(
+    requested: &str,
+    home: Option<&Path>,
+    is_dir: &dyn Fn(&Path) -> bool,
+) -> WorkingDirectory {
+    let asked = requested.trim();
+    if !asked.is_empty() {
+        let path = Path::new(asked);
+        if path.is_absolute() && is_dir(path) {
+            return WorkingDirectory {
+                path: Some(path.to_path_buf()),
+                fell_back: false,
+            };
+        }
+    }
+    WorkingDirectory {
+        path: home.filter(|home| is_dir(home)).map(Path::to_path_buf),
+        fell_back: !asked.is_empty(),
+    }
+}
+
+/* ------------------------------------------------------------------ *
+ * The shell
+ * ------------------------------------------------------------------ */
+
+/// Which shell a [`Launch`] starts. N-WP26 needs to know, because each one takes a command
+/// to run differently: `-NoExit -Command` for the two PowerShells, `/K` for `cmd`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellKind {
+    /// PowerShell 7, `pwsh.exe`.
+    Pwsh,
+    /// Windows PowerShell 5.1, `powershell.exe`, which every Windows 10 and 11 has.
+    WindowsPowerShell,
+    /// `cmd.exe`.
+    Cmd,
+}
+
+/// A program and its arguments, by full path.
+///
+/// **A struct and not a string**, so that N-WP26's switches — `claude` or `codex` in every
+/// new terminal — add arguments to a launch rather than splicing text into a command line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Launch {
+    /// What it is, for whoever adds a command to it later.
+    pub kind: ShellKind,
+    /// The executable, always absolute.
+    pub program: PathBuf,
+    /// Everything after it.
+    pub args: Vec<String>,
+}
+
+/// The shell a terminal runs on Windows: `pwsh` when it is installed, else Windows
+/// PowerShell, else `cmd` — **always by full path**.
+///
+/// The full path is the point. `CreateProcessW` given a bare name searches the
+/// application's folder and the *current directory* before `PATH`, and portable-pty's own
+/// lookup joins each `PATH` entry to the name, so a relative entry like `.` means the
+/// current directory too. A shell found that way could be any `pwsh.exe` that happened to
+/// sit in whatever folder Nazar was started from. So:
+///
+/// 1. `pwsh.exe` in the first **absolute** `PATH` entry that has it — what the user's own
+///    terminal would run;
+/// 2. `pwsh.exe` where its installer puts it, `<Program Files>\PowerShell\7`, for a
+///    machine whose `PATH` does not say;
+/// 3. `powershell.exe` and then `cmd.exe` from `System32`, which the caller reads from
+///    `GetSystemDirectoryW` and not from an environment variable anybody could set.
+///
+/// `None` only when even `cmd.exe` is missing, which is a machine with bigger problems.
+#[must_use]
+pub fn windows_shell(
+    path_var: Option<&OsStr>,
+    program_files: Option<&Path>,
+    system32: Option<&Path>,
+    is_file: &dyn Fn(&Path) -> bool,
+) -> Option<Launch> {
+    let pwsh = |program: PathBuf| Launch {
+        kind: ShellKind::Pwsh,
+        program,
+        args: vec!["-NoLogo".to_owned()],
+    };
+
+    if let Some(path_var) = path_var {
+        for entry in std::env::split_paths(path_var) {
+            if !is_absolute_folder(&entry) {
+                continue;
+            }
+            let candidate = entry.join("pwsh.exe");
+            if is_file(&candidate) {
+                return Some(pwsh(candidate));
+            }
+        }
+    }
+
+    if let Some(program_files) = program_files.filter(|dir| is_absolute_folder(dir)) {
+        let candidate = program_files.join("PowerShell").join("7").join("pwsh.exe");
+        if is_file(&candidate) {
+            return Some(pwsh(candidate));
+        }
+    }
+
+    let system32 = system32.filter(|dir| is_absolute_folder(dir))?;
+    let windows_powershell = system32
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe");
+    if is_file(&windows_powershell) {
+        return Some(Launch {
+            kind: ShellKind::WindowsPowerShell,
+            program: windows_powershell,
+            args: vec!["-NoLogo".to_owned()],
+        });
+    }
+    let cmd = system32.join("cmd.exe");
+    is_file(&cmd).then(|| Launch {
+        kind: ShellKind::Cmd,
+        program: cmd,
+        args: Vec::new(),
+    })
+}
+
+/// An absolute path, judged as Windows judges one whatever this test runs on: `C:\x` and
+/// `\\server\share` are, `C:x`, `\x` and `x` are not.
+fn is_absolute_folder(path: &Path) -> bool {
+    if path.is_absolute() {
+        return true;
+    }
+    let text = path.to_string_lossy();
+    let bytes = text.as_bytes();
+    let drive = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/');
+    drive || text.starts_with(r"\\")
+}
+
+/* ------------------------------------------------------------------ *
+ * Pacing the output
+ * ------------------------------------------------------------------ */
+
+/// The longest a read waits to be sent while the terminal is busy.
+///
+/// N-WP22 measured it: 79,015 ConPTY reads during a 10 MB flood went out as 537 sends,
+/// the page parsed each before the next arrived, and a keystroke's echo still reached the
+/// page in 2 ms because a quiet line sends at once.
+pub const FRAME: Duration = Duration::from_millis(8);
+
+/// The size of one read from ConPTY. ConPTY hands over at most what it has rendered, so a
+/// larger buffer does not make a read wait for more.
+pub const READ_BUFFER: usize = 64 * 1024;
+
+/// When the next batch of output may go to the page.
+///
+/// A send is one IPC message, so a flood that arrives as thousands of small reads must not
+/// become thousands of messages. The pacer lets a send through at once when the line has
+/// been quiet for a [`FRAME`] — an echo is never held back — and otherwise holds it until a
+/// frame has passed since the last one, gathering everything that arrives meanwhile. Under
+/// a flood that is at most `1 s / FRAME` messages a second, each as large as the flood
+/// makes it.
+#[derive(Debug, Clone)]
+pub struct Pacer {
+    frame: Duration,
+    last: Option<Instant>,
+}
+
+impl Pacer {
+    /// A pacer that has never sent.
+    #[must_use]
+    pub fn new(frame: Duration) -> Self {
+        Pacer { frame, last: None }
+    }
+
+    /// How long to wait at `now` before sending what has gathered.
+    #[must_use]
+    pub fn wait(&self, now: Instant) -> Duration {
+        match self.last {
+            None => Duration::ZERO,
+            Some(last) => self
+                .frame
+                .saturating_sub(now.saturating_duration_since(last)),
+        }
+    }
+
+    /// Record a send at `now`.
+    pub fn sent(&mut self, now: Instant) {
+        self.last = Some(now);
+    }
+}
+
+/* ------------------------------------------------------------------ *
+ * Where each webview may go
+ * ------------------------------------------------------------------ */
+
+/// Whether a URL is the application's own origin: `http://tauri.localhost` (or `https`)
+/// on Windows, `tauri://localhost` on macOS and Linux.
+#[must_use]
+pub fn is_app_origin(scheme: &str, host: Option<&str>) -> bool {
+    matches!(
+        (scheme, host),
+        ("http" | "https", Some("tauri.localhost")) | ("tauri", Some("localhost"))
+    )
+}
+
+/// The panes page may only ever show the application's own pages.
+///
+/// The terminal commands are granted to the webview labelled `panes` and to the
+/// application's origin (`capabilities/panes.json`, no `remote` block), so a remote page
+/// in that webview would already be refused every one of them. This keeps such a page from
+/// being shown there at all — belt and braces, and the braces cost one comparison.
+#[must_use]
+pub fn panes_may_navigate(scheme: &str, host: Option<&str>) -> bool {
+    is_app_origin(scheme, host)
+}
+
+/// The canvas's webview may go anywhere it went before N-WP24 — the boot page, the
+/// loopback canvas, a link the canvas follows — **except the application's own pages other
+/// than the boot page**.
+///
+/// N-WP22 measured why: a page on the canvas's origin can navigate its own webview to the
+/// application's origin, and the page it lands on then runs with whatever that webview is
+/// granted. The terminal commands are granted by webview label, so the panes page loaded
+/// there could open nothing; but there is no reason for it ever to be loaded there.
+#[must_use]
+pub fn canvas_may_navigate(scheme: &str, host: Option<&str>, path: &str) -> bool {
+    if !is_app_origin(scheme, host) {
+        return true;
+    }
+    matches!(path, "" | "/" | "/index.html")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /* ---- the table ---------------------------------------------------- */
+
+    #[test]
+    fn ids_start_at_one_and_are_never_handed_out_twice() {
+        let mut table = TerminalTable::default();
+        let a = table.reserve().expect("room");
+        let b = table.reserve().expect("room");
+        assert_eq!((a, b), (1, 2));
+        table.fill(a, "a").expect("reserved");
+        table.fill(b, "b").expect("reserved");
+
+        assert_eq!(table.remove(a), Some("a"));
+        let c = table.reserve().expect("room");
+        assert_eq!(c, 3, "a closed terminal's id is not reused");
+        assert_eq!(table.get(a), None, "and it reaches nothing afterwards");
+        assert_eq!(table.remove(a), None, "closing it twice is a no-op");
+    }
+
+    #[test]
+    fn a_reservation_counts_against_the_limit_before_it_is_filled() {
+        let mut table: TerminalTable<u8> = TerminalTable::default();
+        for _ in 0..MAX_TERMINALS {
+            table.reserve().expect("room");
+        }
+        assert_eq!(table.reserve(), Err(TableError::Full));
+        assert_eq!(table.len(), MAX_TERMINALS);
+
+        table.release(1);
+        assert!(
+            table.reserve().is_ok(),
+            "a released reservation frees its room"
+        );
+    }
+
+    #[test]
+    fn an_opening_terminal_cannot_be_reached_until_it_is_open() {
+        let mut table = TerminalTable::default();
+        let id = table.reserve().expect("room");
+        assert_eq!(table.get(id), None);
+        assert_eq!(
+            table.remove(id),
+            None,
+            "a close in flight does not take the slot"
+        );
+        table.fill(id, 7).expect("reserved");
+        assert_eq!(table.get(id), Some(&7));
+        assert_eq!(
+            table.fill(id, 8),
+            Err(8),
+            "an open slot is not filled twice"
+        );
+        table.release(id);
+        assert_eq!(
+            table.get(id),
+            Some(&7),
+            "release leaves an open terminal alone"
+        );
+    }
+
+    #[test]
+    fn a_slot_released_while_opening_hands_the_terminal_back_to_its_opener() {
+        let mut table = TerminalTable::default();
+        let id = table.reserve().expect("room");
+        table.release(id);
+        assert_eq!(table.fill(id, "orphan"), Err("orphan"));
+        assert_eq!(table.fill(99, "never reserved"), Err("never reserved"));
+    }
+
+    #[test]
+    fn draining_takes_every_open_terminal_and_leaves_reservations() {
+        let mut table = TerminalTable::default();
+        let a = table.reserve().expect("room");
+        let b = table.reserve().expect("room");
+        let opening = table.reserve().expect("room");
+        table.fill(a, 'a').expect("reserved");
+        table.fill(b, 'b').expect("reserved");
+
+        assert_eq!(table.drain(), vec![(a, 'a'), (b, 'b')]);
+        assert_eq!(table.len(), 1, "the one still opening keeps its place");
+        table.fill(opening, 'c').expect("still reserved");
+        assert_eq!(table.drain(), vec![(opening, 'c')]);
+        assert!(table.is_empty());
+    }
+
+    #[test]
+    fn the_last_id_is_the_last_one() {
+        let mut table: TerminalTable<()> = TerminalTable {
+            last: u32::MAX - 1,
+            slots: BTreeMap::new(),
+        };
+        assert_eq!(table.reserve(), Ok(u32::MAX));
+        assert_eq!(table.reserve(), Err(TableError::Exhausted));
+    }
+
+    /* ---- size --------------------------------------------------------- */
+
+    #[test]
+    fn a_size_is_checked_and_never_rounded() {
+        assert_eq!(pty_size(80, 24), Ok((80, 24)));
+        assert_eq!(pty_size(MAX_COLUMNS, MAX_ROWS), Ok((MAX_COLUMNS, MAX_ROWS)));
+        assert!(pty_size(0, 24).is_err());
+        assert!(pty_size(80, 0).is_err());
+        assert!(pty_size(MAX_COLUMNS + 1, 24).is_err());
+        assert!(pty_size(80, MAX_ROWS + 1).is_err());
+        // ConPTY's COORD is a pair of i16; the bound keeps every size inside it.
+        assert!(i16::try_from(MAX_COLUMNS).is_ok() && i16::try_from(MAX_ROWS).is_ok());
+    }
+
+    /* ---- the working directory --------------------------------------- */
+
+    fn absolute(parts: &[&str]) -> PathBuf {
+        let mut path = if cfg!(windows) {
+            PathBuf::from(r"C:\")
+        } else {
+            PathBuf::from("/")
+        };
+        for part in parts {
+            path.push(part);
+        }
+        path
+    }
+
+    #[test]
+    fn an_existing_absolute_folder_is_where_the_terminal_starts() {
+        let project = absolute(&["work", "nazar"]);
+        let home = absolute(&["Users", "someone"]);
+        let dirs = [project.clone(), home.clone()];
+        let is_dir = |path: &Path| dirs.iter().any(|dir| dir == path);
+
+        let chosen = working_directory(&project.to_string_lossy(), Some(&home), &is_dir);
+        assert_eq!(chosen.path.as_deref(), Some(project.as_path()));
+        assert!(!chosen.fell_back);
+
+        // Surrounding whitespace is a typing accident, not part of a folder's name.
+        let padded = format!("  {}  ", project.to_string_lossy());
+        assert_eq!(
+            working_directory(&padded, Some(&home), &is_dir).path,
+            Some(project)
+        );
+    }
+
+    #[test]
+    fn anything_else_falls_back_to_home_and_says_so() {
+        let home = absolute(&["Users", "someone"]);
+        let is_dir = |path: &Path| path == home.as_path();
+        let missing = absolute(&["no", "such", "folder"]);
+
+        for asked in [
+            missing.to_string_lossy().into_owned(),
+            "relative\\folder".to_owned(),
+            "relative/folder".to_owned(),
+            "..".to_owned(),
+        ] {
+            let chosen = working_directory(&asked, Some(&home), &is_dir);
+            assert_eq!(chosen.path.as_deref(), Some(home.as_path()), "{asked}");
+            assert!(chosen.fell_back, "{asked}");
+        }
+
+        // An empty request is not a fall-back: home is what it asks for.
+        let empty = working_directory("  ", Some(&home), &is_dir);
+        assert_eq!(empty.path.as_deref(), Some(home.as_path()));
+        assert!(!empty.fell_back);
+    }
+
+    #[test]
+    fn with_no_usable_home_the_choice_is_left_to_the_operating_system() {
+        let is_dir = |_: &Path| false;
+        let home = absolute(&["gone"]);
+        assert_eq!(working_directory("", Some(&home), &is_dir).path, None);
+        assert_eq!(working_directory("", None, &is_dir).path, None);
+    }
+
+    /* ---- the shell ---------------------------------------------------- */
+
+    fn windows_paths(entries: &[&str]) -> std::ffi::OsString {
+        // `split_paths` splits on `;` on Windows and `:` elsewhere, and a drive letter has a
+        // colon in it, so the made-up PATH is joined the way this platform splits.
+        std::env::join_paths(entries).expect("joinable")
+    }
+
+    #[test]
+    fn pwsh_on_path_wins_and_comes_back_by_its_full_path() {
+        if !cfg!(windows) {
+            // A Windows PATH cannot be expressed on a platform whose separator is the colon
+            // in `C:`; the rule is the same and is checked where its paths exist.
+            return;
+        }
+        let path = windows_paths(&[r"C:\Tools", r"C:\Program Files\PowerShell\7"]);
+        let pwsh = PathBuf::from(r"C:\Program Files\PowerShell\7\pwsh.exe");
+        let files = [pwsh.clone(), PathBuf::from(r"C:\Windows\System32\cmd.exe")];
+        let is_file = |p: &Path| files.iter().any(|f| f == p);
+
+        let launch = windows_shell(
+            Some(&path),
+            None,
+            Some(Path::new(r"C:\Windows\System32")),
+            &is_file,
+        )
+        .expect("a shell");
+        assert_eq!(launch.kind, ShellKind::Pwsh);
+        assert_eq!(launch.program, pwsh);
+        assert_eq!(launch.args, ["-NoLogo"]);
+    }
+
+    #[test]
+    fn a_relative_path_entry_is_never_searched() {
+        if !cfg!(windows) {
+            return;
+        }
+        // `.` is the current directory, which is whatever folder Nazar was started from. A
+        // pwsh.exe planted there must not be the shell every pane runs.
+        let path = windows_paths(&[".", "bin", ""]);
+        let is_file = |p: &Path| {
+            p == Path::new(r".\pwsh.exe")
+                || p == Path::new(r"bin\pwsh.exe")
+                || p == Path::new("pwsh.exe")
+                || p == Path::new(r"C:\Windows\System32\cmd.exe")
+        };
+        let launch = windows_shell(
+            Some(&path),
+            None,
+            Some(Path::new(r"C:\Windows\System32")),
+            &is_file,
+        )
+        .expect("a shell");
+        assert_eq!(launch.kind, ShellKind::Cmd);
+        assert_eq!(launch.program, Path::new(r"C:\Windows\System32\cmd.exe"));
+    }
+
+    #[test]
+    fn without_pwsh_it_is_windows_powershell_then_cmd_from_system32() {
+        // The expected paths are joined rather than spelled, so the rule is checked on a
+        // runner whose separator is `/` as well.
+        let system32 = Path::new(r"C:\Windows\System32");
+        let program_files = Path::new(r"C:\Program Files");
+
+        // pwsh where its installer puts it, with nothing on PATH.
+        let installed = program_files.join("PowerShell").join("7").join("pwsh.exe");
+        let only = |file: PathBuf| move |p: &Path| p == file.as_path();
+        let launch = windows_shell(
+            None,
+            Some(program_files),
+            Some(system32),
+            &only(installed.clone()),
+        )
+        .expect("a shell");
+        assert_eq!((launch.kind, launch.program), (ShellKind::Pwsh, installed));
+
+        let powershell = system32
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe");
+        let cmd = system32.join("cmd.exe");
+        let both = [powershell.clone(), cmd.clone()];
+        let launch = windows_shell(None, Some(program_files), Some(system32), &|p: &Path| {
+            both.iter().any(|f| f == p)
+        })
+        .expect("a shell");
+        assert_eq!(launch.kind, ShellKind::WindowsPowerShell);
+        assert_eq!(launch.program, powershell);
+        assert_eq!(launch.args, ["-NoLogo"]);
+
+        let launch = windows_shell(None, None, Some(system32), &only(cmd.clone())).expect("cmd");
+        assert_eq!(launch.kind, ShellKind::Cmd);
+        assert_eq!(launch.program, cmd);
+        assert!(launch.args.is_empty());
+
+        assert_eq!(
+            windows_shell(None, None, Some(system32), &|_: &Path| false),
+            None
+        );
+        assert_eq!(
+            windows_shell(None, None, Some(Path::new("System32")), &|_: &Path| true),
+            None,
+            "a relative System32 is not System32"
+        );
+    }
+
+    #[test]
+    fn windows_absolute_paths_are_recognised_on_every_platform() {
+        assert!(is_absolute_folder(Path::new(r"C:\Windows")));
+        assert!(is_absolute_folder(Path::new("C:/Windows")));
+        assert!(is_absolute_folder(Path::new(r"\\server\share")));
+        assert!(!is_absolute_folder(Path::new(r"C:Windows")));
+        assert!(!is_absolute_folder(Path::new("bin")));
+        assert!(!is_absolute_folder(Path::new(".")));
+        assert!(!is_absolute_folder(Path::new("")));
+    }
+
+    /* ---- pacing ------------------------------------------------------- */
+
+    #[test]
+    fn a_quiet_line_sends_at_once_and_a_busy_one_once_a_frame() {
+        let start = Instant::now();
+        let mut pacer = Pacer::new(FRAME);
+        assert_eq!(
+            pacer.wait(start),
+            Duration::ZERO,
+            "the first send is not held"
+        );
+        pacer.sent(start);
+
+        let soon = start + Duration::from_millis(3);
+        assert_eq!(
+            pacer.wait(soon),
+            Duration::from_millis(5),
+            "the rest of the frame"
+        );
+
+        let later = start + FRAME;
+        assert_eq!(pacer.wait(later), Duration::ZERO, "a frame later it goes");
+        let quiet = start + Duration::from_secs(2);
+        assert_eq!(
+            pacer.wait(quiet),
+            Duration::ZERO,
+            "an echo after a pause is not held"
+        );
+    }
+
+    #[test]
+    fn a_clock_that_runs_backwards_does_not_hold_a_send_for_longer_than_a_frame() {
+        let start = Instant::now() + Duration::from_secs(1);
+        let mut pacer = Pacer::new(FRAME);
+        pacer.sent(start);
+        let earlier = start - Duration::from_millis(500);
+        assert_eq!(pacer.wait(earlier), FRAME);
+    }
+
+    #[test]
+    fn under_a_flood_the_sends_are_bounded_by_the_frame() {
+        // One read every 100 microseconds for a second, sent whenever the pacer allows.
+        let start = Instant::now();
+        let mut pacer = Pacer::new(FRAME);
+        let mut sends = 0u32;
+        let mut now = start;
+        let end = start + Duration::from_secs(1);
+        while now < end {
+            if pacer.wait(now).is_zero() {
+                pacer.sent(now);
+                sends += 1;
+            }
+            now += Duration::from_micros(100);
+        }
+        let ceiling = 1000 / u32::try_from(FRAME.as_millis()).expect("small") + 1;
+        assert!(
+            sends <= ceiling,
+            "{sends} sends in a second, more than {ceiling}"
+        );
+        assert!(
+            sends >= ceiling - 2,
+            "{sends} sends: the pacer starved the page"
+        );
+    }
+
+    /* ---- navigation --------------------------------------------------- */
+
+    #[test]
+    fn the_app_origin_is_recognised_on_every_platform_and_nothing_else_is() {
+        assert!(is_app_origin("http", Some("tauri.localhost")));
+        assert!(is_app_origin("https", Some("tauri.localhost")));
+        assert!(is_app_origin("tauri", Some("localhost")));
+        assert!(!is_app_origin("http", Some("127.0.0.1")));
+        assert!(!is_app_origin("http", Some("localhost")));
+        assert!(!is_app_origin("http", Some("tauri.localhost.example.com")));
+        assert!(!is_app_origin("file", None));
+    }
+
+    #[test]
+    fn the_panes_webview_never_leaves_the_application() {
+        assert!(panes_may_navigate("http", Some("tauri.localhost")));
+        assert!(panes_may_navigate("tauri", Some("localhost")));
+        assert!(!panes_may_navigate("http", Some("127.0.0.1")));
+        assert!(!panes_may_navigate("https", Some("example.com")));
+        assert!(!panes_may_navigate("about", None));
+    }
+
+    #[test]
+    fn the_canvas_webview_keeps_every_route_it_had_and_gains_no_app_page() {
+        assert!(canvas_may_navigate("http", Some("tauri.localhost"), "/"));
+        assert!(canvas_may_navigate(
+            "http",
+            Some("tauri.localhost"),
+            "/index.html"
+        ));
+        assert!(canvas_may_navigate("tauri", Some("localhost"), "/"));
+        assert!(canvas_may_navigate("http", Some("127.0.0.1"), "/"));
+        assert!(canvas_may_navigate(
+            "http",
+            Some("127.0.0.1"),
+            "/panes.html"
+        ));
+        assert!(canvas_may_navigate(
+            "https",
+            Some("github.com"),
+            "/xfurqan0/nazar"
+        ));
+
+        assert!(!canvas_may_navigate(
+            "http",
+            Some("tauri.localhost"),
+            "/panes.html"
+        ));
+        assert!(!canvas_may_navigate(
+            "tauri",
+            Some("localhost"),
+            "/panes.html"
+        ));
+        assert!(!canvas_may_navigate(
+            "http",
+            Some("tauri.localhost"),
+            "/vendor/xterm.js"
+        ));
+    }
+}

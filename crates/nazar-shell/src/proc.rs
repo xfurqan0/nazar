@@ -152,6 +152,39 @@ pub fn ancestors(table: &ProcessTable, pid: u32) -> Vec<Ancestor> {
     chain
 }
 
+/// Every process below `root`, by the snapshot's parent ids, in no particular order.
+///
+/// The other direction from [`ancestors`], and it exists for the panes module (N-WP24):
+/// a terminal's shell runs for a few microseconds before it is put into its job object,
+/// and anything it starts in that window is outside the job. The sweep after the
+/// assignment asks this for the shell's descendants and confines whatever it finds.
+///
+/// **What it cannot see.** A process whose parent has already exited still names that
+/// parent's id, and nothing in the snapshot points at it any more, so it is not found from
+/// `root`. That is why it is a sweep and not the guarantee: the job is the guarantee, and
+/// the sweep only narrows the window before the job holds.
+///
+/// **What it must not see.** Pid reuse can make an unrelated, older process name `root`
+/// as its parent — its real parent died and the id was handed to the shell. This walk
+/// cannot tell, because a snapshot has no creation times; the caller compares them before
+/// it touches anything this returns. The walk itself is cycle-guarded and never returns
+/// `root`.
+#[must_use]
+pub fn descendants(table: &ProcessTable, root: u32) -> Vec<ProcessRow> {
+    let mut found = Vec::new();
+    let mut seen: HashSet<u32> = HashSet::from([root]);
+    let mut frontier = vec![root];
+    while let Some(parent) = frontier.pop() {
+        for row in table.rows.values() {
+            if row.parent_pid == parent && !ROOT_PIDS.contains(&row.pid) && seen.insert(row.pid) {
+                found.push(row.clone());
+                frontier.push(row.pid);
+            }
+        }
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,5 +295,65 @@ mod tests {
         pids.sort_unstable();
         assert_eq!(pids, vec![1, 2, 3]);
         assert_eq!(pids.len(), table.len());
+    }
+
+    /* ---- N-WP24: the other direction ---------------------------------- */
+
+    fn names(rows: &[ProcessRow]) -> Vec<&str> {
+        let mut names: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
+        names.sort_unstable();
+        names
+    }
+
+    #[test]
+    fn a_shell_s_whole_tree_is_found_and_nothing_beside_it() {
+        // The tree N-WP22's job test built under one shell, with a sibling terminal and
+        // the application's own webview beside it.
+        let table = ProcessTable::from_rows([
+            ProcessRow::new(100, 50, "nazar-desktop.exe"),
+            ProcessRow::new(200, 100, "pwsh.exe"),
+            ProcessRow::new(201, 200, "pwsh.exe"),
+            ProcessRow::new(202, 201, "conhost.exe"),
+            ProcessRow::new(203, 200, "PING.EXE"),
+            ProcessRow::new(300, 100, "pwsh.exe"),
+            ProcessRow::new(301, 300, "PING.EXE"),
+            ProcessRow::new(400, 100, "msedgewebview2.exe"),
+        ]);
+        assert_eq!(
+            names(&descendants(&table, 200)),
+            ["PING.EXE", "conhost.exe", "pwsh.exe"],
+            "children and grandchildren of the one shell, and not its sibling's"
+        );
+        assert!(descendants(&table, 203).is_empty(), "a leaf has none");
+        assert!(
+            descendants(&table, 999).is_empty(),
+            "a pid the snapshot never saw has none"
+        );
+    }
+
+    #[test]
+    fn the_root_is_never_its_own_descendant_and_a_cycle_ends() {
+        let table = ProcessTable::from_rows([
+            ProcessRow::new(10, 20, "a.exe"),
+            ProcessRow::new(20, 10, "b.exe"),
+            ProcessRow::new(30, 30, "self.exe"),
+        ]);
+        let below = descendants(&table, 10);
+        assert_eq!(names(&below), ["b.exe"], "a cycle back to the root stops");
+        assert!(
+            descendants(&table, 30).is_empty(),
+            "its own parent is not a child"
+        );
+    }
+
+    #[test]
+    fn the_machine_s_own_processes_are_never_anybody_s_descendants() {
+        // Pid 4 is the kernel. A snapshot can list it with parent 0, and a walk from 0
+        // must not hand the caller the kernel to put in a job.
+        let table = ProcessTable::from_rows([
+            ProcessRow::new(4, 0, "System"),
+            ProcessRow::new(500, 4, "smss.exe"),
+        ]);
+        assert!(descendants(&table, 0).is_empty());
     }
 }
