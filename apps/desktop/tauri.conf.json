@@ -21,12 +21,14 @@
         "resizable": true,
         "center": true,
         "visible": false,
-        "shadow": true
+        "shadow": true,
+        "create": false
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; font-src 'self'",
-      "capabilities": ["default", "canvas"]
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; font-src 'self'; frame-ancestors 'none'",
+      "dangerousDisableAssetCspModification": ["style-src"],
+      "capabilities": ["default", "canvas", "panes"]
     }
   },
   "bundle": {

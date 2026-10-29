@@ -11,10 +11,27 @@
 //! group appears — and every call comes back `"shell_info not allowed. Plugin not
 //! found"`. Everything looks wired and nothing works.
 //!
-//! The list is exactly the commands `invoke_handler!` registers, and the two capability
+//! The list is exactly the commands `invoke_handler!` registers, and the three capability
 //! files split it by which page may call what.
+//!
+//! **N-WP24 adds a second precondition.** The panes page loads xterm.js from
+//! `shell/vendor/`, which `node scripts/build-desktop.mjs --stage` copies out of
+//! `node_modules` and which is not in the repository — the same arrangement as
+//! `resources/server`, and checked here for the same reason: a build without it compiles,
+//! starts, and shows an empty pane, which is a failure with no error in it.
 
 fn main() {
+    for file in ["xterm.js", "xterm.css", "addon-fit.js"] {
+        let path = std::path::Path::new("shell").join("vendor").join(file);
+        println!("cargo:rerun-if-changed={}", path.display());
+        assert!(
+            path.is_file(),
+            "{} is missing: run `node scripts/build-desktop.mjs --stage` first (it copies \
+             xterm.js out of node_modules for the panes page)",
+            path.display()
+        );
+    }
+
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
             // The boot page's, on the application's own origin.
@@ -33,6 +50,14 @@ fn main() {
             // either one restarts the child server.
             "get_remotes",
             "set_remotes",
+            // N-WP24: the panes page's, on the application's own origin and only in the
+            // webview labelled `panes` (`capabilities/panes.json`). Every one of them
+            // starts, feeds or ends a process, which is why no other capability may name
+            // them — `panes.rs` has the test that says so.
+            "pane_open",
+            "pane_write",
+            "pane_resize",
+            "pane_close",
         ]),
     ))
     .expect("failed to build the Tauri context");

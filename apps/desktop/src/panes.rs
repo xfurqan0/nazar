@@ -1,0 +1,940 @@
+//! Terminals for the panes module (N-WP24): open one in a folder, write to it, resize it,
+//! close it — and nothing it starts outlives the shell.
+//!
+//! ```text
+//!   panes page ── pane_open {cwd, cols, rows, channel} ──▶ id
+//!              ── pane_write {id, data} / pane_resize {id, cols, rows} / pane_close {id}
+//!
+//!   ConPTY ──read 64 KiB──▶ reader thread ──▶ buffer ──▶ sender thread ──Raw──▶ Channel
+//!                                               (at most one send per FRAME while busy)
+//!   shell ──exit──▶ waiter thread ──▶ ClosePseudoConsole ──▶ EOF ──▶ {"exit": code} ──▶ Channel
+//! ```
+//!
+//! Everything this file *decides* — ids, the folder, the shell, the pacing, the size — is
+//! in `nazar_shell::panes`, where it is tested on three operating systems. What is here is
+//! the half that needs a pseudo-terminal and a kernel.
+//!
+//! **One `Channel` per terminal, raw bytes.** Tauri's events are for small JSON payloads;
+//! a channel is an ordered stream, and N-WP22 measured one keeping up with ConPTY's own
+//! speed. The bytes go from here to the panes page and nowhere else: never through the
+//! Node server, never onto the SSE wire, never parsed (`docs/PANES.md`, "What it
+//! inherits"). The last message on a channel is `{"exit": <code or null>}`, sent after
+//! the last byte, so the page can tell a terminal that ended from one that is quiet.
+//!
+//! **Who may call these.** The webview labelled `panes`, on the application's own origin
+//! (`capabilities/panes.json`). Each command checks the label again — the access-control
+//! list is the lock and this is the second one, for the day a capability file is edited
+//! carelessly. The test at the bottom of this file is the third: it reads every
+//! capability and fails if a pane command is granted anywhere else, by window, or to a
+//! remote origin.
+//!
+//! **Platforms.** Windows only, like the jump: ConPTY and a job object are what N-WP22
+//! measured. Everywhere else every command answers with a sentence and spawns nothing;
+//! N-WP29 is the port.
+
+use serde_json::json;
+use tauri::ipc::{Channel, InvokeResponseBody};
+use tauri::{AppHandle, Manager, State, Webview};
+
+use crate::webviews::PANES;
+
+pub use platform::Terminals;
+
+/// The second lock: a command that arrived from any webview but the panes page is refused
+/// here even if a capability file was edited to let it through.
+fn from_panes(webview: &Webview) -> Result<(), String> {
+    if webview.label() == PANES {
+        Ok(())
+    } else {
+        Err(format!(
+            "terminals are opened only by the panes page, not by \"{}\"",
+            webview.label()
+        ))
+    }
+}
+
+/// Open a terminal in `cwd` at `cols` × `rows`, streaming its output to `channel`.
+/// Answers with its id. A `cwd` that is not an existing absolute folder opens at home.
+#[tauri::command]
+pub async fn pane_open(
+    app: AppHandle,
+    webview: Webview,
+    terminals: State<'_, Terminals>,
+    cwd: String,
+    cols: u16,
+    rows: u16,
+    channel: Channel<InvokeResponseBody>,
+) -> Result<u32, String> {
+    from_panes(&webview)?;
+    terminals.open(&app, &cwd, cols, rows, channel)
+}
+
+/// Type into a terminal: keys, a paste, or the terminal's answer to a query.
+#[tauri::command]
+pub async fn pane_write(
+    webview: Webview,
+    terminals: State<'_, Terminals>,
+    id: u32,
+    data: String,
+) -> Result<(), String> {
+    from_panes(&webview)?;
+    terminals.write(id, data.as_bytes())
+}
+
+/// Give a terminal a new size. The page sends it once a resize has settled.
+#[tauri::command]
+pub async fn pane_resize(
+    webview: Webview,
+    terminals: State<'_, Terminals>,
+    id: u32,
+    cols: u16,
+    rows: u16,
+) -> Result<(), String> {
+    from_panes(&webview)?;
+    terminals.resize(id, cols, rows)
+}
+
+/// Close a terminal: its shell and everything the shell started end.
+#[tauri::command]
+pub async fn pane_close(
+    webview: Webview,
+    terminals: State<'_, Terminals>,
+    id: u32,
+) -> Result<(), String> {
+    from_panes(&webview)?;
+    terminals.close(id)
+}
+
+/// End every terminal: the panes page reloaded, or the shell is quitting.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn close_all(app: &AppHandle) {
+    if let Some(terminals) = app.try_state::<Terminals>() {
+        terminals.close_all();
+    }
+}
+
+/// End every terminal and every process any of them started, before the process exits.
+/// The job object would do it a moment later anyway; a shell that relied on that would be
+/// relying on a safety net for its ordinary path, which is what `main.rs` says about the
+/// server too.
+pub fn shut_down(app: &AppHandle) {
+    if let Some(terminals) = app.try_state::<Terminals>() {
+        terminals.shut_down();
+    }
+}
+
+/// The shape of the last message on a terminal's channel.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn exit_message(code: Option<u32>) -> InvokeResponseBody {
+    InvokeResponseBody::Json(json!({ "exit": code }).to_string())
+}
+
+/* ------------------------------------------------------------------ *
+ * Windows: ConPTY, the pump, and the job objects
+ * ------------------------------------------------------------------ */
+
+#[cfg(windows)]
+mod platform {
+    use std::io::{Read, Write};
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::Instant;
+
+    use nazar_shell::panes::{
+        FRAME, Pacer, READ_BUFFER, TerminalTable, pty_size, windows_shell, working_directory,
+    };
+    use nazar_shell::proc::{ProcessRow, ProcessTable, descendants};
+    use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
+    use tauri::ipc::{Channel, InvokeResponseBody};
+    use tauri::{AppHandle, Manager};
+    use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
+    };
+    use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
+    use windows::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
+        PROCESS_TERMINATE,
+    };
+
+    use super::exit_message;
+
+    fn err(error: impl std::fmt::Display) -> String {
+        error.to_string()
+    }
+
+    /// Every terminal, and the one job object all of them are in.
+    #[derive(Default)]
+    pub struct Terminals {
+        table: Mutex<TerminalTable<Arc<Terminal>>>,
+        /// Created with the first terminal and kept until the process ends. Its handle is
+        /// the guarantee: when `nazar-desktop.exe` ends however it ends — Quit, a crash,
+        /// `taskkill /F` — the kernel closes the handle and the job takes every process in
+        /// it along.
+        job: Mutex<Option<Job>>,
+    }
+
+    /// One open terminal.
+    struct Terminal {
+        /// `None` once the shell has exited. Dropping it is `ClosePseudoConsole`, which is
+        /// what ends the reader with an end-of-file.
+        master: Mutex<Option<Box<dyn MasterPty + Send>>>,
+        writer: Mutex<Box<dyn Write + Send>>,
+        killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
+        /// This terminal's own job, nested inside [`Terminals::job`]: what closing one
+        /// pane terminates, without touching the others.
+        tree: Job,
+    }
+
+    impl Terminal {
+        /// End the shell and everything it started, then the pseudo-console.
+        fn end(&self) {
+            self.tree.terminate();
+            if let Ok(mut killer) = self.killer.lock() {
+                let _ = killer.kill();
+            }
+            let master = self.master.lock().ok().and_then(|mut slot| slot.take());
+            drop(master);
+        }
+    }
+
+    impl Terminals {
+        pub fn open(
+            &self,
+            app: &AppHandle,
+            cwd: &str,
+            cols: u16,
+            rows: u16,
+            channel: Channel<InvokeResponseBody>,
+        ) -> Result<u32, String> {
+            let (cols, rows) = pty_size(cols, rows)?;
+            let id = self.table.lock().map_err(err)?.reserve().map_err(err)?;
+            match self.spawn(app, id, cwd, cols, rows, channel) {
+                Ok(terminal) => {
+                    let refused = self.table.lock().map_err(err)?.fill(id, terminal);
+                    if let Err(terminal) = refused {
+                        // Every terminal was closed while this one was opening — the page
+                        // reloaded — so this one goes too.
+                        terminal.end();
+                        return Err("the panes page reloaded while the terminal opened".into());
+                    }
+                    Ok(id)
+                }
+                Err(error) => {
+                    if let Ok(mut table) = self.table.lock() {
+                        table.release(id);
+                    }
+                    Err(error)
+                }
+            }
+        }
+
+        fn spawn(
+            &self,
+            app: &AppHandle,
+            id: u32,
+            cwd: &str,
+            cols: u16,
+            rows: u16,
+            channel: Channel<InvokeResponseBody>,
+        ) -> Result<Arc<Terminal>, String> {
+            let home = app.path().home_dir().ok();
+            let folder = working_directory(cwd, home.as_deref(), &Path::is_dir);
+            if folder.fell_back {
+                eprintln!("nazar-desktop: terminal {id}: {cwd:?} is not a folder; opening at home");
+            }
+            let launch = windows_shell(
+                std::env::var_os("PATH").as_deref(),
+                std::env::var_os("ProgramFiles")
+                    .map(PathBuf::from)
+                    .as_deref(),
+                system32().as_deref(),
+                &Path::is_file,
+            )
+            .ok_or("no shell was found: not even cmd.exe in System32")?;
+
+            let pair = native_pty_system()
+                .openpty(PtySize {
+                    rows,
+                    cols,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                })
+                .map_err(err)?;
+            let mut command = CommandBuilder::new(&launch.program);
+            command.args(&launch.args);
+            if let Some(path) = &folder.path {
+                command.cwd(path);
+            }
+
+            let mut child = pair.slave.spawn_command(command).map_err(err)?;
+            let spawned = Instant::now();
+            let tree = match self.confine(child.as_ref(), spawned) {
+                Ok(tree) => tree,
+                Err(error) => {
+                    // A terminal that cannot be put in the job could outlive the shell, and
+                    // that is the one thing this module promises it will not do. So it is
+                    // not run at all.
+                    let _ = child.kill();
+                    return Err(format!(
+                        "the terminal could not be confined, so it was ended: {error}"
+                    ));
+                }
+            };
+            drop(pair.slave);
+
+            let reader = pair.master.try_clone_reader().map_err(err)?;
+            let writer = pair.master.take_writer().map_err(err)?;
+            let killer = child.clone_killer();
+            let terminal = Arc::new(Terminal {
+                master: Mutex::new(Some(pair.master)),
+                writer: Mutex::new(writer),
+                killer: Mutex::new(killer),
+                tree,
+            });
+
+            let exit = Arc::new(Mutex::new(None::<u32>));
+            pump(reader, channel, Arc::clone(&exit));
+
+            // The waiter. ConPTY keeps its output pipe open after the shell exits, until
+            // the pseudo-console is closed; so the reader would wait for ever on a shell
+            // that typed `exit`. This thread waits on the process instead, and closes the
+            // pseudo-console when it ends, which is what lets the last bytes and then the
+            // `exit` message reach the page. The terminal stays in the table: closing the
+            // pane is still what ends whatever the shell left running in its job.
+            {
+                let terminal = Arc::clone(&terminal);
+                std::thread::Builder::new()
+                    .name(format!("nazar-pane-{id}-wait"))
+                    .spawn(move || {
+                        let code = child.wait().ok().map(|status| status.exit_code());
+                        if let Ok(mut slot) = exit.lock() {
+                            *slot = code;
+                        }
+                        let master = terminal.master.lock().ok().and_then(|mut slot| slot.take());
+                        drop(master);
+                    })
+                    .map_err(err)?;
+            }
+            Ok(terminal)
+        }
+
+        /// Put a just-spawned shell in the job every terminal shares and in a job of its
+        /// own, nested inside it.
+        ///
+        /// **The race, and its bound.** portable-pty starts the shell with `CreateProcessW`
+        /// and no `CREATE_SUSPENDED`, and offers no way to ask for one or for a job
+        /// attribute, so the shell is already running when it is assigned here. N-WP22
+        /// measured that gap at 56–63 µs, against 63 ms before ConPTY's first byte and
+        /// 450 ms before a prompt: a shell does not start a child in its first sixty
+        /// microseconds unless something is badly wrong. Anything it did start in that gap
+        /// is outside both jobs, so the sweep below looks for the shell's descendants and
+        /// assigns them too — and found nothing in any N-WP22 run. What the sweep cannot
+        /// see is a descendant whose parent has already exited inside the same sixty
+        /// microseconds; closing that last gap would take a launcher that waits to be
+        /// assigned before it starts the shell, which this package judged not worth a
+        /// second executable (`docs/PROJECT.md` §8, 2026-10-29).
+        ///
+        /// **Why two jobs.** The shared one is the crash guarantee: one handle, kept for
+        /// the life of the process, kill-on-close. The nested one is what closing a single
+        /// pane terminates — a shell's tree includes processes whose parent has exited (a
+        /// `start /b`, a `Start-Process`), which no walk of parent ids can find, but which
+        /// are in the job all the same.
+        fn confine(
+            &self,
+            child: &(dyn portable_pty::Child + Send + Sync),
+            spawned: Instant,
+        ) -> Result<Job, String> {
+            // `as_raw_handle` is the handle `CreateProcessW` returned, so nothing is opened
+            // by a pid that could have been reused in between.
+            let handle = child
+                .as_raw_handle()
+                .ok_or("portable-pty exposed no process handle")?;
+            let process = HANDLE(handle);
+
+            let mut slot = self.job.lock().map_err(err)?;
+            if slot.is_none() {
+                *slot = Some(Job::kill_on_close()?);
+            }
+            let shared = slot.as_ref().ok_or("no job object")?;
+            shared.assign(process)?;
+            let tree = Job::kill_on_close()?;
+            tree.assign(process)?;
+            let gap = spawned.elapsed();
+
+            let mut swept = 0usize;
+            if let (Some(root), Some(born)) = (child.process_id(), created(process)) {
+                for row in descendants(&snapshot(), root) {
+                    if confine_stray(row.pid, born, shared, &tree) {
+                        swept += 1;
+                    }
+                }
+            }
+            if cfg!(debug_assertions) {
+                eprintln!(
+                    "nazar-desktop: terminal pid {:?} confined {} µs after spawn; {swept} stray descendant(s) swept",
+                    child.process_id(),
+                    gap.as_micros()
+                );
+            }
+            Ok(tree)
+        }
+
+        pub fn write(&self, id: u32, data: &[u8]) -> Result<(), String> {
+            let terminal = self.get(id)?;
+            let mut writer = terminal.writer.lock().map_err(err)?;
+            writer.write_all(data).map_err(err)?;
+            writer.flush().map_err(err)
+        }
+
+        pub fn resize(&self, id: u32, cols: u16, rows: u16) -> Result<(), String> {
+            let (cols, rows) = pty_size(cols, rows)?;
+            let terminal = self.get(id)?;
+            let master = terminal.master.lock().map_err(err)?;
+            let Some(master) = master.as_ref() else {
+                // The shell has exited; there is nothing left to resize.
+                return Ok(());
+            };
+            master
+                .resize(PtySize {
+                    rows,
+                    cols,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                })
+                .map_err(err)
+        }
+
+        pub fn close(&self, id: u32) -> Result<(), String> {
+            let terminal = self
+                .table
+                .lock()
+                .map_err(err)?
+                .remove(id)
+                .ok_or_else(|| format!("no terminal {id}"))?;
+            terminal.end();
+            Ok(())
+        }
+
+        pub fn close_all(&self) {
+            let all = self
+                .table
+                .lock()
+                .map(|mut table| table.drain())
+                .unwrap_or_default();
+            for (_, terminal) in all {
+                terminal.end();
+            }
+        }
+
+        pub fn shut_down(&self) {
+            self.close_all();
+            if let Ok(job) = self.job.lock() {
+                if let Some(job) = job.as_ref() {
+                    job.terminate();
+                }
+            }
+        }
+
+        fn get(&self, id: u32) -> Result<Arc<Terminal>, String> {
+            self.table
+                .lock()
+                .map_err(err)?
+                .get(id)
+                .cloned()
+                .ok_or_else(|| format!("no terminal {id}"))
+        }
+    }
+
+    /// The reader and the pacing sender for one terminal. The sender ends after the reader
+    /// does, having sent what was left and then the `exit` message.
+    fn pump(
+        mut reader: Box<dyn Read + Send>,
+        channel: Channel<InvokeResponseBody>,
+        exit: Arc<Mutex<Option<u32>>>,
+    ) {
+        struct Shared {
+            pending: Vec<u8>,
+            closed: bool,
+        }
+        let shared = Arc::new((
+            Mutex::new(Shared {
+                pending: Vec::new(),
+                closed: false,
+            }),
+            Condvar::new(),
+        ));
+
+        {
+            let shared = Arc::clone(&shared);
+            std::thread::spawn(move || {
+                let mut buffer = vec![0u8; READ_BUFFER];
+                loop {
+                    let read = match reader.read(&mut buffer) {
+                        Ok(0) | Err(_) => break,
+                        Ok(read) => read,
+                    };
+                    if let Ok(mut state) = shared.0.lock() {
+                        state.pending.extend_from_slice(&buffer[..read]);
+                    }
+                    shared.1.notify_one();
+                }
+                if let Ok(mut state) = shared.0.lock() {
+                    state.closed = true;
+                }
+                shared.1.notify_one();
+            });
+        }
+
+        std::thread::spawn(move || {
+            let (lock, ready) = &*shared;
+            let mut pacer = Pacer::new(FRAME);
+            loop {
+                let closed = {
+                    let Ok(mut state) = lock.lock() else { return };
+                    while state.pending.is_empty() && !state.closed {
+                        state = match ready.wait(state) {
+                            Ok(state) => state,
+                            Err(_) => return,
+                        };
+                    }
+                    state.pending.is_empty() && state.closed
+                };
+                if closed {
+                    let code = exit.lock().ok().and_then(|code| *code);
+                    let _ = channel.send(exit_message(code));
+                    return;
+                }
+                let wait = pacer.wait(Instant::now());
+                if !wait.is_zero() {
+                    std::thread::sleep(wait);
+                }
+                let batch = match lock.lock() {
+                    Ok(mut state) => std::mem::take(&mut state.pending),
+                    Err(_) => return,
+                };
+                if batch.is_empty() {
+                    continue;
+                }
+                // A page that has gone cannot be sent to; the terminal is closed by the
+                // page-load hook in `webviews.rs` or by Quit, not from here.
+                if channel.send(InvokeResponseBody::Raw(batch)).is_err() {
+                    return;
+                }
+                pacer.sent(Instant::now());
+            }
+        });
+    }
+
+    /* ---- the job object ---------------------------------------------- */
+
+    /// A job object marked kill-on-close.
+    ///
+    /// Created with no security attributes, so its handle is **not inheritable** — and
+    /// portable-pty passes `bInheritHandles = FALSE` to `CreateProcessW` anyway — so no
+    /// child can hold a job open past this process's death.
+    pub struct Job(HANDLE);
+
+    // SAFETY: a job handle is a kernel handle, usable from any thread; the same argument
+    // `server.rs` makes for the server's job.
+    unsafe impl Send for Job {}
+    unsafe impl Sync for Job {}
+
+    impl Job {
+        fn kill_on_close() -> Result<Job, String> {
+            // SAFETY: an anonymous job with default security; the handle is owned by `Job`
+            // from here on and closed in `Drop`.
+            let job = Job(unsafe { CreateJobObjectW(None, None) }
+                .map_err(|error| format!("CreateJobObjectW: {error}"))?);
+            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            // SAFETY: a fully initialised structure of the class named, outliving the call.
+            unsafe {
+                SetInformationJobObject(
+                    job.0,
+                    JobObjectExtendedLimitInformation,
+                    std::ptr::from_ref(&limits).cast(),
+                    u32::try_from(size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>())
+                        .unwrap_or_default(),
+                )
+            }
+            .map_err(|error| format!("SetInformationJobObject: {error}"))?;
+            Ok(job)
+        }
+
+        fn assign(&self, process: HANDLE) -> Result<(), String> {
+            // SAFETY: the caller's handle is live for the duration of the call.
+            unsafe { AssignProcessToJobObject(self.0, process) }
+                .map_err(|error| format!("AssignProcessToJobObject: {error}"))
+        }
+
+        fn contains(&self, process: HANDLE) -> Option<bool> {
+            let mut inside = windows::core::BOOL(0);
+            // SAFETY: both handles are live; `inside` outlives the call.
+            unsafe { IsProcessInJob(process, Some(self.0), &mut inside) }.ok()?;
+            Some(inside.as_bool())
+        }
+
+        fn terminate(&self) {
+            // SAFETY: a live job handle owned by this value.
+            unsafe {
+                let _ = TerminateJobObject(self.0, 1);
+            }
+        }
+    }
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            // Terminated first rather than left to kill-on-close: a nested job's processes
+            // are also counted by its parent, and a pane's tree must end when the pane
+            // does, not when the last reference to its job happens to go.
+            self.terminate();
+            // SAFETY: created in `kill_on_close`, closed exactly once.
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+
+    /// Put a descendant that escaped the race into both jobs — **only if it is younger than
+    /// the shell**. A process older than the shell that names the shell's pid as its parent
+    /// is not its child: its real parent died and the id was reused. Putting it in the job
+    /// would put somebody else's program on a list of things to kill.
+    fn confine_stray(pid: u32, shell_born: u64, shared: &Job, tree: &Job) -> bool {
+        // SAFETY: the handle is opened, used and closed here.
+        unsafe {
+            let Ok(process) = OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA | PROCESS_TERMINATE,
+                false,
+                pid,
+            ) else {
+                return false;
+            };
+            let mut assigned = false;
+            if created(process).is_some_and(|born| born >= shell_born)
+                && tree.contains(process) == Some(false)
+            {
+                if shared.contains(process) == Some(false) {
+                    let _ = shared.assign(process);
+                }
+                assigned = tree.assign(process).is_ok();
+            }
+            let _ = CloseHandle(process);
+            assigned
+        }
+    }
+
+    /// A process's creation time as one number, from a handle.
+    fn created(process: HANDLE) -> Option<u64> {
+        let (mut created, mut exited, mut kernel, mut user) = (
+            FILETIME::default(),
+            FILETIME::default(),
+            FILETIME::default(),
+            FILETIME::default(),
+        );
+        // SAFETY: a live handle and four structures that outlive the call.
+        unsafe { GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user) }
+            .ok()?;
+        Some((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+    }
+
+    /// Every process on the machine, as one picture — the same snapshot `jump.rs` takes.
+    fn snapshot() -> ProcessTable {
+        let mut rows = Vec::new();
+        // SAFETY: a process snapshot with no target pid; the handle is closed below and
+        // the entry is sized as the API requires.
+        unsafe {
+            let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+                return ProcessTable::default();
+            };
+            let mut entry = PROCESSENTRY32W {
+                dwSize: u32::try_from(size_of::<PROCESSENTRY32W>()).unwrap_or_default(),
+                ..Default::default()
+            };
+            let mut more = Process32FirstW(snap, &mut entry).is_ok();
+            while more {
+                let end = entry
+                    .szExeFile
+                    .iter()
+                    .position(|unit| *unit == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                rows.push(ProcessRow::new(
+                    entry.th32ProcessID,
+                    entry.th32ParentProcessID,
+                    String::from_utf16_lossy(&entry.szExeFile[..end]),
+                ));
+                more = Process32NextW(snap, &mut entry).is_ok();
+            }
+            let _ = CloseHandle(snap);
+        }
+        ProcessTable::from_rows(rows)
+    }
+
+    /// `System32`, from the API that says where it is rather than from `%SystemRoot%`,
+    /// which anybody starting this process could have set.
+    fn system32() -> Option<PathBuf> {
+        let mut buffer = [0u16; 260];
+        // SAFETY: the buffer is writable and its length is what is passed.
+        let written = unsafe { GetSystemDirectoryW(Some(&mut buffer)) } as usize;
+        (written > 0 && written < buffer.len())
+            .then(|| PathBuf::from(String::from_utf16_lossy(&buffer[..written])))
+    }
+}
+
+/* ------------------------------------------------------------------ *
+ * Everywhere else
+ * ------------------------------------------------------------------ */
+
+#[cfg(not(windows))]
+mod platform {
+    use tauri::AppHandle;
+    use tauri::ipc::{Channel, InvokeResponseBody};
+
+    /// The sentence every command answers with until N-WP29.
+    const NOT_YET: &str = "terminals are not available on this platform yet";
+
+    /// The stub: no table, no job, nothing spawned.
+    #[derive(Default)]
+    pub struct Terminals;
+
+    impl Terminals {
+        pub fn open(
+            &self,
+            _app: &AppHandle,
+            _cwd: &str,
+            _cols: u16,
+            _rows: u16,
+            _channel: Channel<InvokeResponseBody>,
+        ) -> Result<u32, String> {
+            Err(NOT_YET.to_owned())
+        }
+
+        pub fn write(&self, _id: u32, _data: &[u8]) -> Result<(), String> {
+            Err(NOT_YET.to_owned())
+        }
+
+        pub fn resize(&self, _id: u32, _cols: u16, _rows: u16) -> Result<(), String> {
+            Err(NOT_YET.to_owned())
+        }
+
+        pub fn close(&self, _id: u32) -> Result<(), String> {
+            Err(NOT_YET.to_owned())
+        }
+
+        pub fn close_all(&self) {}
+
+        pub fn shut_down(&self) {}
+    }
+}
+
+/* ------------------------------------------------------------------ *
+ * The capability gate
+ * ------------------------------------------------------------------ */
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use serde_json::Value;
+
+    /// The four commands, as `build.rs` declares them, `main.rs` registers them and
+    /// `capabilities/panes.json` grants them.
+    const COMMANDS: [&str; 4] = ["pane_open", "pane_write", "pane_resize", "pane_close"];
+
+    /// The permission a pane command is granted by, as `tauri-build` names it.
+    fn permission(command: &str) -> String {
+        format!("allow-{}", command.replace('_', "-"))
+    }
+
+    fn crate_file(parts: &[&str]) -> std::path::PathBuf {
+        let mut path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        for part in parts {
+            path.push(part);
+        }
+        path
+    }
+
+    /// Every capability the application can load: the files, and any written inline in
+    /// `tauri.conf.json` or a platform's override of it.
+    fn capabilities() -> Vec<(String, Value)> {
+        let mut found = Vec::new();
+        let dir = crate_file(&["capabilities"]);
+        for entry in std::fs::read_dir(&dir).expect("capabilities/ beside this crate") {
+            let path = entry.expect("a directory entry").path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).expect("readable");
+            let value: Value = serde_json::from_str(&text).expect("valid JSON");
+            found.push((path.display().to_string(), value));
+        }
+        for config in std::fs::read_dir(crate_file(&[])).expect("the crate directory") {
+            let path = config.expect("a directory entry").path();
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if !(name.starts_with("tauri.") && name.ends_with(".json")) {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).expect("readable");
+            let value: Value = serde_json::from_str(&text).expect("valid JSON");
+            if let Some(list) = value
+                .pointer("/app/security/capabilities")
+                .and_then(Value::as_array)
+            {
+                for inline in list.iter().filter(|entry| entry.is_object()) {
+                    found.push((format!("{} (inline)", path.display()), inline.clone()));
+                }
+            }
+        }
+        assert!(
+            found.len() >= 3,
+            "only {} capabilities were found",
+            found.len()
+        );
+        found
+    }
+
+    fn grants(capability: &Value) -> Vec<String> {
+        capability["permissions"]
+            .as_array()
+            .map(|list| {
+                list.iter()
+                    .map(|entry| match entry {
+                        Value::String(name) => name.clone(),
+                        // `{ "identifier": "allow-…", "allow": [...] }`, the scoped form.
+                        other => other["identifier"].as_str().unwrap_or("").to_owned(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn names_a_pane_command(capability: &Value) -> bool {
+        let pane: Vec<String> = COMMANDS.iter().map(|c| permission(c)).collect();
+        grants(capability)
+            .iter()
+            .any(|granted| pane.contains(granted) || granted.starts_with("allow-pane-"))
+    }
+
+    /// N-WP24's security finding as a test: a pane command is granted by webview label, on
+    /// the application's own origin, and never anywhere else.
+    #[test]
+    fn a_pane_command_is_granted_by_webview_label_only_and_never_to_a_remote_origin() {
+        let mut granting = 0;
+        for (file, capability) in capabilities() {
+            if !names_a_pane_command(&capability) {
+                continue;
+            }
+            granting += 1;
+            assert!(
+                capability.get("windows").is_none(),
+                "{file} grants a pane command by window; a window-scoped grant reaches every \
+                 webview in the window, the canvas's included (N-WP22)"
+            );
+            assert!(
+                capability.get("remote").is_none(),
+                "{file} grants a pane command to a remote origin; the canvas on 127.0.0.1 is \
+                 a remote origin"
+            );
+            let webviews: Vec<&str> = capability["webviews"]
+                .as_array()
+                .map(|list| list.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            assert_eq!(
+                webviews,
+                [PANES],
+                "{file} must name exactly the panes webview, and nothing else"
+            );
+        }
+        assert_eq!(
+            granting, 1,
+            "exactly one capability grants the pane commands"
+        );
+    }
+
+    #[test]
+    fn the_canvas_never_lists_a_pane_command() {
+        for (file, capability) in capabilities() {
+            let canvas = capability["identifier"] == "canvas"
+                || capability.get("remote").is_some()
+                || capability["webviews"]
+                    .as_array()
+                    .is_some_and(|list| list.iter().any(|w| w == crate::webviews::CANVAS));
+            if canvas {
+                assert!(
+                    !names_a_pane_command(&capability),
+                    "{file} reaches the canvas and lists a pane command"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_pane_command_is_declared_granted_and_registered() {
+        let build = std::fs::read_to_string(crate_file(&["build.rs"])).expect("build.rs");
+        let main = std::fs::read_to_string(crate_file(&["src", "main.rs"])).expect("main.rs");
+        let panes = capabilities()
+            .into_iter()
+            .find(|(_, capability)| capability["identifier"] == "panes")
+            .expect("capabilities/panes.json");
+        for command in COMMANDS {
+            assert!(
+                build.contains(&format!("\"{command}\"")),
+                "build.rs does not declare {command}"
+            );
+            assert!(
+                main.contains(&format!("panes::{command}")),
+                "main.rs does not register {command}"
+            );
+            assert!(
+                grants(&panes.1).contains(&permission(command)),
+                "panes.json does not grant {command}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_hand_written_permission_set_names_a_pane_command() {
+        // A permission set in `permissions/` could bundle a pane command under another
+        // name, and a capability granting the set would then pass the two tests above.
+        let dir = crate_file(&["permissions"]);
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                // `autogenerated/` is tauri-build's, one file per command, from build.rs.
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            for command in COMMANDS {
+                assert!(
+                    !text.contains(command) && !text.contains(&permission(command)),
+                    "{} bundles {command} into a permission set",
+                    path.display()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_exit_message_is_the_shape_the_page_reads() {
+        for (code, expected) in [(Some(0), r#"{"exit":0}"#), (None, r#"{"exit":null}"#)] {
+            match exit_message(code) {
+                InvokeResponseBody::Json(text) => assert_eq!(text, expected),
+                InvokeResponseBody::Raw(_) => panic!("the exit message is JSON, not bytes"),
+            }
+        }
+        let page = std::fs::read_to_string(crate_file(&["shell", "panes.js"])).expect("panes.js");
+        assert!(
+            page.contains("exit"),
+            "panes.js does not read the exit message"
+        );
+    }
+}

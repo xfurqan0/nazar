@@ -153,7 +153,9 @@ jobs:
       # `bundle.resources` names `resources/server`, and `tauri-build` checks that the
       # path exists while the crate *compiles* — so the package has to be built and staged
       # before clippy or cargo test can expand `generate_context!`, not merely before the
-      # bundler runs.
+      # bundler runs. N-WP24: the same step copies xterm.js out of `node_modules` into
+      # `apps/desktop/shell/vendor/` for the panes page, and `build.rs` refuses to compile
+      # without it — so every job that builds the shell gets it from this one step.
       - name: Build and stage the package
         run: node scripts/build-desktop.mjs --stage
 
@@ -170,6 +172,11 @@ jobs:
       # does run a Windows Terminal window, but UI Automation on it answers with no
       # tabs — an environment the shipped code never sees. The gate turns those two
       # into skips; every rule they sit next to still runs on made-up data.
+      #
+      # N-WP24's capability gate runs here too (`apps/desktop/src/panes.rs`): it fails if a
+      # terminal command is ever granted by window, to a remote origin, or to the canvas.
+      # The terminals themselves are accepted on a desktop, by
+      # `node scripts/panes-acceptance.mjs`, which starts the shell and needs a session.
       - name: Test the Rust workspace
         run: cargo test --workspace
         env:

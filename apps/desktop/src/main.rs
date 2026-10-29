@@ -33,6 +33,12 @@
 //! you asked it to start with Windows would be a worse application, and one that forgot
 //! your canvas every launch was a worse application, which is what the port is for
 //! (N-WP9; `config.rs` has the reasoning).
+//!
+//! **What it can start (N-WP24).** The panes module (`docs/PANES.md`) opens real terminals
+//! beside the canvas, in a webview of their own (`webviews.rs`, `panes.rs`). It is the
+//! first thing in this application that launches a process the user asked for, so it is
+//! off unless a debug build is started with `--panes`; N-WP26 gives it a switch of its
+//! own, off on install. A release build has no way to turn it on.
 
 // A shell with a tray icon has no console. Kept in debug builds so `--jump` and `--version`
 // can print, which is what the live check on a development machine uses.
@@ -55,10 +61,12 @@ mod icon;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod jump;
 mod node;
+mod panes;
 mod server;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod titles;
 mod tray;
+mod webviews;
 
 use std::sync::Mutex;
 
@@ -74,14 +82,22 @@ use server::ServerHandle;
 /// Version of this build, from `Cargo.toml`.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// The label of the one window, matching `tauri.conf.json`.
-const MAIN_WINDOW: &str = "main";
-
 /// The event the boot page listens for.
 const BOOT_EVENT: &str = "boot-state";
 
 /// What the startup entry passes back, and what a user can pass by hand: open no window.
 const HIDDEN_FLAG: &str = "--hidden";
+
+/// N-WP24: open the panes page beside the canvas. **Debug builds only** — see
+/// [`panes_enabled`].
+const PANES_FLAG: &str = "--panes";
+
+/// The lines `--help` adds in a debug build, where `--panes` exists.
+const HELP_DEBUG: &str = "
+Debug builds only:
+  --panes          Open the panes page (N-WP24) beside the canvas: real terminals, in a
+                   webview of their own. Off unless this is passed.
+";
 
 const HELP: &str = "nazar-desktop - the Nazar canvas in a window and in the tray
 
@@ -129,6 +145,9 @@ struct ShellInfo {
 }
 
 fn main() {
+    // First of all, before any library has had a chance to load anything.
+    restrict_dll_search();
+
     // Handled before anything is built: neither of these may open a window, touch the
     // tray, or leave a process behind.
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -136,6 +155,7 @@ fn main() {
         return;
     }
     let hidden = arguments.iter().any(|argument| argument == HIDDEN_FLAG);
+    let panes = panes_enabled(&arguments);
 
     let application = tauri::Builder::default()
         // First, as the plugin requires. A second launch does not start a second server:
@@ -160,7 +180,11 @@ fn main() {
             set_task_text_off,
             get_remotes,
             set_remotes,
-            open_download_page
+            open_download_page,
+            panes::pane_open,
+            panes::pane_write,
+            panes::pane_resize,
+            panes::pane_close
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -170,6 +194,14 @@ fn main() {
                 server: Mutex::new(None),
                 config: Mutex::new(Config::load()),
             });
+            // Managed whether or not the panes page exists, so the four commands always
+            // have their state; without the page there is no webview they are granted to.
+            app.manage(panes::Terminals::default());
+
+            // The window used to come from `tauri.conf.json` by itself; it is declared there
+            // still, with `"create": false`, and built here so that its webviews can carry
+            // the labels the capabilities are granted by.
+            webviews::build(app, panes)?;
 
             tray::install(app.handle())?;
             reconcile_autostart(app.handle());
@@ -205,9 +237,52 @@ fn main() {
             // in `server.rs` would take it anyway, but a shell that relied on that would
             // be relying on a safety net for its ordinary path.
             stop_server(app);
+            // The terminals too, and for the same reason.
+            panes::shut_down(app);
         }
     });
 }
+
+/// Whether the panes page is opened: `--panes`, in a debug build.
+///
+/// **Why debug-only, and why a flag.** The module launches processes, and until N-WP26
+/// gives it a switch of its own — off on install, in the settings — the only way to reach
+/// it should be one no installed copy can take. A release build ignores the flag. A flag
+/// rather than an environment variable because a variable would be inherited by every
+/// shell the panes start and by the canvas server, and a flag is visible in Task Manager.
+fn panes_enabled(arguments: &[String]) -> bool {
+    cfg!(debug_assertions) && arguments.iter().any(|argument| argument == PANES_FLAG)
+}
+
+/// Keep libraries loaded by bare name out of the current directory and `PATH`.
+///
+/// **The library this is for.** portable-pty prefers a side-loaded `conpty.dll` to the
+/// ConPTY in kernel32 and loads it with `LoadLibraryW("conpty.dll")` — a bare name. There
+/// is no `conpty.dll` in System32, so the default search goes on to the current directory
+/// and then every folder on `PATH` (N-WP22), and the first `conpty.dll` found there would
+/// run inside this process with every terminal's input and output passing through it. A
+/// shortcut, a startup entry or a terminal can start Nazar in any folder at all.
+///
+/// `LOAD_LIBRARY_SEARCH_DEFAULT_DIRS` is the application's own folder, System32 and folders
+/// added with `AddDllDirectory` — none are added. So portable-pty finds no `conpty.dll`
+/// and uses kernel32's `CreatePseudoConsole`, which is what N-WP22 measured; and a
+/// `conpty.dll` installed beside `nazar-desktop.exe` on purpose would still be used, by
+/// somebody who can already replace the executable. WebView2 is unaffected: its loader is
+/// linked in, and it loads the runtime by full path. Process-wide and for the life of the
+/// process, which is why it is the first line of `main`.
+#[cfg(windows)]
+fn restrict_dll_search() {
+    use windows::Win32::System::LibraryLoader::{
+        LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, SetDefaultDllDirectories,
+    };
+    // SAFETY: one documented flag; the call only changes how this process searches.
+    if let Err(error) = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS) } {
+        eprintln!("nazar-desktop: could not restrict the DLL search path: {error}");
+    }
+}
+
+#[cfg(not(windows))]
+fn restrict_dll_search() {}
 
 /// `--help`, `--version` and `--jump`, none of which starts an application.
 ///
@@ -218,6 +293,9 @@ fn main() {
 fn handled_on_the_command_line(arguments: &[String]) -> bool {
     if arguments.iter().any(|a| a == "-h" || a == "--help") {
         print!("{HELP}");
+        if cfg!(debug_assertions) {
+            print!("{HELP_DEBUG}");
+        }
         return true;
     }
     if arguments.iter().any(|a| a == "-v" || a == "--version") {
@@ -420,12 +498,12 @@ fn publish(app: &AppHandle, change: impl FnOnce(&BootState) -> BootState) {
 /// Done here rather than from the boot page: the URL is already known on this side, and a
 /// page that navigated itself would be trusting an address that arrived over IPC.
 fn go_to_canvas(app: &AppHandle, url: &str) {
-    let Some(window) = app.get_webview_window(MAIN_WINDOW) else {
+    let Some(canvas) = webviews::canvas(app) else {
         return;
     };
     match tauri::Url::parse(url) {
         Ok(parsed) => {
-            let _ = window.navigate(parsed);
+            let _ = canvas.navigate(parsed);
         }
         Err(error) => {
             publish(app, |state| {
@@ -444,7 +522,7 @@ fn go_to_canvas(app: &AppHandle, url: &str) {
 
 /// Show the window, un-minimise it, and put it in front.
 pub fn show_main_window(app: &AppHandle) {
-    let Some(window) = app.get_webview_window(MAIN_WINDOW) else {
+    let Some(window) = webviews::main_window(app) else {
         return;
     };
     let _ = window.show();
@@ -456,12 +534,13 @@ pub fn show_main_window(app: &AppHandle) {
 
 /// Reload whatever the window is showing.
 pub fn reload_main_window(app: &AppHandle) {
-    let Some(window) = app.get_webview_window(MAIN_WINDOW) else {
+    let Some(canvas) = webviews::canvas(app) else {
         return;
     };
     // The canvas is a remote page, so `location.reload()` is the reload that keeps the
-    // address. Re-navigating would work too and would lose the scroll position.
-    let _ = window.eval("window.location.reload()");
+    // address. Re-navigating would work too and would lose the scroll position. Only the
+    // canvas: reloading the panes page would end its terminals (`webviews.rs`).
+    let _ = canvas.eval("window.location.reload()");
     show_main_window(app);
 }
 

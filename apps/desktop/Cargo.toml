@@ -23,7 +23,11 @@ serde_json = { version = "1", features = ["preserve_order"] }
 # `tray-icon` is what turns the tray on in Tauri v2. There is no `image-png` here, unlike
 # nazar-tray: the bead is rasterised in `icon.rs` straight to RGBA, so no PNG is decoded
 # at run time and none is shipped for the tray.
-tauri = { version = "2", features = ["tray-icon"] }
+#
+# Held to one minor release, `~2.11`, since N-WP24: Windows builds turn on the `unstable`
+# feature below, which Tauri says "might introduce breaking changes in future minor
+# releases", so a bump is a change to retest rather than a lockfile refresh.
+tauri = { version = "~2.11", features = ["tray-icon"] }
 
 # The "start with Windows" switch in the sidebar. Driven from Rust through this crate's
 # own `get_autostart` / `set_autostart` commands, so the webview never invokes the plugin
@@ -54,6 +58,22 @@ tauri-plugin-single-instance = "2"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# N-WP24: the panes module's pseudo-terminals. WezTerm's, MIT, ConPTY on Windows; N-WP22
+# measured it streaming a shell to a page at the speed ConPTY gives (`docs/PROJECT.md` §8).
+# Windows-only for now, like the terminals themselves: N-WP29 brings both to Linux, and
+# until then the other two platforms do not compile a dependency nothing of theirs calls.
+# `cargo deny` reports nothing for it that the workspace did not already report.
+[target.'cfg(windows)'.dependencies]
+portable-pty = "0.9"
+# N-WP24: `unstable` is what exposes `Window::add_child`, so the canvas and the panes page
+# can be two webviews in one window (N-WP22's choice, `docs/PANES.md`). **Windows only**:
+# the feature also turns the canvas's own window into a child webview, panes or no panes,
+# and on Linux and macOS — whose bundles are released, and where the terminals do not exist
+# yet — nobody has measured what that does. `webviews.rs` says what changes on Windows and
+# puts it back; N-WP29 measures the rest. Merged with the declaration above by Cargo, and
+# by resolver 2 only when building for Windows.
+tauri = { version = "~2.11", features = ["unstable"] }
+
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.62"
 features = [
@@ -66,7 +86,12 @@ features = [
     "Win32_System_Com",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",
+    # N-WP24: `SetDefaultDllDirectories`, which keeps a `conpty.dll` in the current
+    # directory or on PATH from being loaded into this process (`main.rs`), and
+    # `GetSystemDirectoryW`, which is where the fallback shells are found.
+    "Win32_System_LibraryLoader",
     "Win32_System_Ole",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_System_Variant",
     "Win32_UI_Accessibility",
