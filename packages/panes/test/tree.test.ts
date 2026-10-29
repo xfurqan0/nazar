@@ -5,9 +5,10 @@
  * the grid shapes for one to twelve terminals, which neighbour inherits a
  * closed terminal's space, where a drag stops. The properties are the reason
  * the model is a tree at all — every layout tiles its box with no gap and no
- * overlap, no drag pushes a terminal under the floor, a swap and a resize can
- * be undone — and they are checked over thousands of random sequences of
- * gestures rather than a handful of examples.
+ * overlap, no drag pushes a pane under its on-screen minimum, a swap and a
+ * resize can be undone, a pane under the pseudo-terminal floor is scaled with a
+ * pty box that keeps it — and they are checked over thousands of random
+ * sequences of gestures rather than a handful of examples.
  *
  * The randomness is a seeded generator written here (mulberry32), so a run is
  * the same run everywhere and a failure names the seed that reproduces it:
@@ -31,8 +32,8 @@ import {
   resizeCorner,
   resizeEdge,
   resizePane,
+  paneScale,
   resizePaneCorner,
-  scaleToFit,
   splitLargest,
   swap,
   swapPanes,
@@ -59,6 +60,8 @@ const box = (w: number, h: number, x = 0, y = 0): Rect => ({ x, y, w, h });
 
 /** The 80 × 24 floor at an 8 × 17 px cell: what a 1080p screen of terminals is judged by. */
 const FLOOR: Size = { w: 80 * 8, h: 24 * 17 };
+/** The least a pane is drawn at on screen, a quarter of the floor: 160 × 102. Drags stop here. */
+const SCREEN_MIN: Size = { w: FLOOR.w / 4, h: FLOOR.h / 4 };
 const HD = box(1920, 1080);
 const TALL = box(1080, 1920);
 
@@ -407,14 +410,15 @@ test('a swap with an unknown id, or with itself, changes nothing', () => {
  * resizeEdge and resizeCorner
  * ------------------------------------------------------------------ */
 
-const NO_FLOOR: Size = { w: 100, h: 100 };
+/** A round on-screen minimum for the tables: what the resizes clamp against. */
+const MIN: Size = { w: 100, h: 100 };
 
 test('the shared border moves from either side', () => {
   const tree = row([0.5, 0.5], L('a'), L('b'));
-  const fromA = resizeEdge(tree, box(1000, 500), 'a', 'right', 100, NO_FLOOR);
+  const fromA = resizeEdge(tree, box(1000, 500), 'a', 'right', 100, MIN);
   assert.equal(fromA.applied, 100);
   assertRatios(fromA.tree, [[0.6, 0.4]]);
-  const fromB = resizeEdge(tree, box(1000, 500), 'b', 'left', 100, NO_FLOOR);
+  const fromB = resizeEdge(tree, box(1000, 500), 'b', 'left', 100, MIN);
   assert.equal(fromB.applied, 100);
   assertRatios(fromB.tree, [[0.6, 0.4]]);
   assert.equal(rectOf(fromB.tree, box(1000, 500), 'a').w, 600);
@@ -428,7 +432,7 @@ test('a screen edge, or an axis with no split, does not move', () => {
     ['a', 'top'],
     ['b', 'bottom'],
   ] as const) {
-    const moved = resizeEdge(tree, box(1000, 500), id, edge, 50, NO_FLOOR);
+    const moved = resizeEdge(tree, box(1000, 500), id, edge, 50, MIN);
     assert.equal(moved.applied, 0, `${id} ${edge}`);
     assert.equal(moved.tree, tree, `${id} ${edge}`);
   }
@@ -437,41 +441,41 @@ test('a screen edge, or an axis with no split, does not move', () => {
 test('the border is the nearest ancestor that has a neighbour on that side', () => {
   // b is the last in its row, so its right edge is the column's border with d.
   const tree = row([0.6, 0.4], column([0.5, 0.5], row([0.5, 0.5], L('a'), L('b')), L('c')), L('d'));
-  const fromB = resizeEdge(tree, box(1000, 1000), 'b', 'right', 100, NO_FLOOR);
+  const fromB = resizeEdge(tree, box(1000, 1000), 'b', 'right', 100, MIN);
   assert.equal(fromB.applied, 100);
   assertRatios(fromB.tree, [[0.7, 0.3], [0.5, 0.5], [0.5, 0.5]]);
   // a's right edge is the a|b border inside the inner row.
-  const fromA = resizeEdge(tree, box(1000, 1000), 'a', 'right', 60, NO_FLOOR);
+  const fromA = resizeEdge(tree, box(1000, 1000), 'a', 'right', 60, MIN);
   assert.equal(fromA.applied, 60);
   assertRatios(fromA.tree, [[0.6, 0.4], [0.5, 0.5], [0.6, 0.4]]);
 });
 
 test('only the two ratios beside the border change; every other stays as it was', () => {
   const tree = row([0.25, 0.25, 0.5], L('a'), L('b'), L('c'));
-  const moved = resizeEdge(tree, box(1000, 400), 'a', 'right', 50, NO_FLOOR);
+  const moved = resizeEdge(tree, box(1000, 400), 'a', 'right', 50, MIN);
   const ratios = ratiosOf(moved.tree)[0] ?? [];
   assertClose(ratios[0] ?? NaN, 0.3);
   assertClose(ratios[1] ?? NaN, 0.2);
   assert.equal(ratios[2], 0.5, 'c is bit for bit what it was');
 });
 
-test('a drag stops where the neighbour reaches the floor', () => {
+test('a drag stops where the neighbour reaches the minimum', () => {
   const tree = row([0.5, 0.5], L('a'), L('b'));
-  const moved = resizeEdge(tree, box(1000, 500), 'a', 'right', 1000, NO_FLOOR);
+  const moved = resizeEdge(tree, box(1000, 500), 'a', 'right', 1000, MIN);
   assert.equal(moved.applied, 400);
   assert.equal(rectOf(moved.tree, box(1000, 500), 'b').w, 100);
-  const back = resizeEdge(tree, box(1000, 500), 'a', 'right', -1000, NO_FLOOR);
+  const back = resizeEdge(tree, box(1000, 500), 'a', 'right', -1000, MIN);
   assert.equal(back.applied, -400);
   assert.equal(rectOf(back.tree, box(1000, 500), 'a').w, 100);
 });
 
-test('a branch shrinks in proportion, so its floor is set by its smallest share', () => {
-  // The column holds a 600 + 200 row. Summing the two floors would let it shrink
-  // to 200 + 100 = 300 wide and leave b at 75; the ratios inside do not move, so
-  // the column can only shrink until b — a quarter of it — is at the floor.
+test('a branch shrinks in proportion, so its minimum is set by its smallest share', () => {
+  // The column holds a 600 + 200 row. Summing the two minimums would let it
+  // shrink to 200 + 100 = 300 wide and leave b at 75; the ratios inside do not
+  // move, so the column can only shrink until b — a quarter of it — is at 100.
   const tree = row([0.8, 0.2], column([0.5, 0.5], row([0.75, 0.25], L('a'), L('b')), L('c')), L('d'));
   const area = box(1000, 600);
-  const moved = resizeEdge(tree, area, 'd', 'left', -700, NO_FLOOR);
+  const moved = resizeEdge(tree, area, 'd', 'left', -700, MIN);
   assert.equal(moved.applied, -400);
   assert.equal(rectOf(moved.tree, area, 'b').w, 100);
   assert.equal(rectOf(moved.tree, area, 'a').w, 300);
@@ -487,41 +491,41 @@ test('rounding cannot leave a terminal a pixel short: the drag stops a pixel ear
     L('d'),
   );
   const area = box(1000, 600);
-  const moved = resizeEdge(tree, area, 'd', 'left', -1000, NO_FLOOR);
+  const moved = resizeEdge(tree, area, 'd', 'left', -1000, MIN);
   assertClose(moved.applied, -500 + 1000 / 3 + 1, 'applied', 1e-9);
   assert.equal(rectOf(moved.tree, area, 'b').w, 100);
   assert.equal(rectOf(moved.tree, area, 'c').w, 334);
 });
 
-test('a terminal already under the floor is never made smaller', () => {
-  const floor: Size = { w: 600, h: 100 };
+test('a terminal already under the minimum is never made smaller', () => {
+  const min: Size = { w: 600, h: 100 };
   const even = row([0.5, 0.5], L('a'), L('b'));
-  // Both are 500 wide, under a 600 floor: neither may give anything up.
-  assert.equal(resizeEdge(even, box(1000, 500), 'a', 'right', 100, floor).applied, 0);
-  assert.equal(resizeEdge(even, box(1000, 500), 'a', 'right', -100, floor).applied, 0);
+  // Both are 500 wide, under a 600 minimum: neither may give anything up.
+  assert.equal(resizeEdge(even, box(1000, 500), 'a', 'right', 100, min).applied, 0);
+  assert.equal(resizeEdge(even, box(1000, 500), 'a', 'right', -100, min).applied, 0);
 
   const uneven = row([0.7, 0.3], L('a'), L('b'));
-  // b is 300 and cannot shrink; a is 700 and can, down to the floor.
-  const floorB: Size = { w: 400, h: 100 };
-  assert.equal(resizeEdge(uneven, box(1000, 500), 'a', 'right', 50, floorB).applied, 0);
-  assert.equal(resizeEdge(uneven, box(1000, 500), 'a', 'right', -500, floorB).applied, -300);
+  // b is 300 and cannot shrink; a is 700 and can, down to the minimum.
+  const minB: Size = { w: 400, h: 100 };
+  assert.equal(resizeEdge(uneven, box(1000, 500), 'a', 'right', 50, minB).applied, 0);
+  assert.equal(resizeEdge(uneven, box(1000, 500), 'a', 'right', -500, minB).applied, -300);
 });
 
 test('nothing to drag: a zero, a NaN, an unknown id or an empty tree', () => {
   const tree = row([0.5, 0.5], L('a'), L('b'));
   for (const delta of [0, Number.NaN, Number.POSITIVE_INFINITY]) {
-    const moved = resizeEdge(tree, box(1000, 500), 'a', 'right', delta, NO_FLOOR);
+    const moved = resizeEdge(tree, box(1000, 500), 'a', 'right', delta, MIN);
     assert.equal(moved.applied, 0);
     assert.equal(moved.tree, tree);
   }
-  assert.equal(resizeEdge(tree, box(1000, 500), 'zz', 'right', 10, NO_FLOOR).tree, tree);
-  assert.deepEqual(resizeEdge(null, box(1000, 500), 'a', 'right', 10, NO_FLOOR), { tree: null, applied: 0 });
+  assert.equal(resizeEdge(tree, box(1000, 500), 'zz', 'right', 10, MIN).tree, tree);
+  assert.deepEqual(resizeEdge(null, box(1000, 500), 'a', 'right', 10, MIN), { tree: null, applied: 0 });
 });
 
 test('a drag and its undo bring the ratios back', () => {
   const tree = row([1 / 3, 1 / 3, 1 / 3], L('a'), L('b'), L('c'));
-  const there = resizeEdge(tree, box(1001, 500), 'b', 'right', 77, NO_FLOOR);
-  const back = resizeEdge(there.tree, box(1001, 500), 'b', 'right', -77, NO_FLOOR);
+  const there = resizeEdge(tree, box(1001, 500), 'b', 'right', 77, MIN);
+  const back = resizeEdge(there.tree, box(1001, 500), 'b', 'right', -77, MIN);
   assert.equal(back.applied, -77);
   assertRatios(back.tree, [[1 / 3, 1 / 3, 1 / 3]], 1e-12);
   assert.deepEqual(layout(back.tree, box(1001, 500)), layout(tree, box(1001, 500)));
@@ -530,14 +534,14 @@ test('a drag and its undo bring the ratios back', () => {
 test('a corner moves the horizontal border, then the vertical one', () => {
   const grid = column([0.5, 0.5], row([0.5, 0.5], L('a'), L('b')), row([0.5, 0.5], L('c'), L('d')));
   const area = box(1000, 1000);
-  const moved = resizeCorner(grid, area, 'a', 'bottom-right', 100, 50, NO_FLOOR);
+  const moved = resizeCorner(grid, area, 'a', 'bottom-right', 100, 50, MIN);
   assert.deepEqual(moved.applied, { dx: 100, dy: 50 });
   assertRatios(moved.tree, [[0.55, 0.45], [0.6, 0.4], [0.5, 0.5]]);
   assert.deepEqual(rectOf(moved.tree, area, 'a'), box(600, 550));
 
-  const clamped = resizeCorner(grid, area, 'd', 'top-left', -450, -1000, NO_FLOOR);
+  const clamped = resizeCorner(grid, area, 'd', 'top-left', -450, -1000, MIN);
   assert.deepEqual(clamped.applied, { dx: -400, dy: -400 });
-  const atScreenEdge = resizeCorner(grid, area, 'a', 'top-left', 10, 10, NO_FLOOR);
+  const atScreenEdge = resizeCorner(grid, area, 'a', 'top-left', 10, 10, MIN);
   assert.deepEqual(atScreenEdge.applied, { dx: 0, dy: 0 });
   assert.equal(atScreenEdge.tree, grid);
 });
@@ -573,7 +577,7 @@ test('an automatic tab re-tiles as an even grid on every open and close', () => 
 });
 
 test('a manual tab splits the largest on open and gives the space away on close', () => {
-  const started = resizePane(automaticTab(2), HD, 't1', 'right', 200, FLOOR);
+  const started = resizePane(automaticTab(2), HD, 't1', 'right', 200, SCREEN_MIN);
   assert.equal(started.applied, 200);
   assert.equal(started.tab.manual, true);
 
@@ -600,11 +604,11 @@ test('opening a known id or closing an unknown one changes nothing', () => {
 
 test('a resize that moved nothing does not make the tab manual', () => {
   const tab = automaticTab(2);
-  const screenEdge = resizePane(tab, HD, 't1', 'left', 100, FLOOR);
+  const screenEdge = resizePane(tab, HD, 't1', 'left', 100, SCREEN_MIN);
   assert.equal(screenEdge.tab, tab);
-  const corner = resizePaneCorner(tab, HD, 't1', 'top-left', 100, 100, FLOOR);
+  const corner = resizePaneCorner(tab, HD, 't1', 'top-left', 100, 100, SCREEN_MIN);
   assert.equal(corner.tab, tab);
-  const moved = resizePaneCorner(tab, HD, 't1', 'bottom-right', 100, 100, FLOOR);
+  const moved = resizePaneCorner(tab, HD, 't1', 'bottom-right', 100, 100, SCREEN_MIN);
   assert.deepEqual(moved.applied, { dx: 100, dy: 0 });
   assert.equal(moved.tab.manual, true);
 });
@@ -618,7 +622,7 @@ test('a swap keeps the mode, and an automatic tab keeps the swapped order when i
 });
 
 test('even out returns a tab to automatic, in its current order', () => {
-  const manual = resizePane(automaticTab(3), HD, 't1', 'right', 100, FLOOR).tab;
+  const manual = resizePane(automaticTab(3), HD, 't1', 'right', 100, SCREEN_MIN).tab;
   const swapped = swapPanes(manual, 't1', 't2');
   assert.deepEqual(evenOut(swapped, HD, FLOOR), {
     tree: evenGrid(['t2', 't1', 't3'], HD, FLOOR),
@@ -771,6 +775,19 @@ function randomFloor(rand: Random): Size {
   return { w: rand.int(100, 700), h: rand.int(50, 450) };
 }
 
+/**
+ * The on-screen minimum a sequence's drags stop at: usually a fraction of the
+ * floor, sometimes anything, and sometimes the floor itself — the clamp must
+ * hold whatever it is given.
+ */
+function randomMin(rand: Random, floor: Size): Size {
+  const kind = rand.int(0, 3);
+  if (kind === 0) return { w: Math.round(floor.w / 4), h: Math.round(floor.h / 4) };
+  if (kind === 1) return { w: rand.int(10, 200), h: rand.int(10, 150) };
+  if (kind === 2) return { w: 0, h: 0 };
+  return floor;
+}
+
 function randomDelta(rand: Random): number {
   const kind = rand.int(0, 3);
   if (kind === 0) return rand.int(-30, 30);
@@ -783,7 +800,7 @@ interface Stats {
   resizes: number;
   moved: number;
   clamped: number;
-  /** Resizes that started from a fitting tree and moved a border: what (3) is about. */
+  /** Resizes that started with every pane at its minimum or above and moved a border: what (3) is about. */
   fittingMoved: number;
   undone: number;
   garbage: number;
@@ -793,13 +810,14 @@ const along = (rect: Rect, dir: Dir): number => (dir === 'row' ? rect.w : rect.h
 
 /**
  * The clamp, checked from the outside: on the axis that moved no terminal ends
- * under `min(floor, its size before)`, and on the other axis nothing moved.
+ * under the smaller of `min` and its size before, and on the other axis nothing
+ * moved.
  */
 function assertClamp(
   before: PaneNode | null,
   after: PaneNode | null,
   area: Rect,
-  floor: Size,
+  min: Size,
   axes: readonly Dir[],
   where: string,
 ): void {
@@ -809,11 +827,11 @@ function assertClamp(
     const old = was.get(id);
     assert.ok(old !== undefined, `${where}: ${id} appeared from nowhere`);
     for (const dir of ['row', 'column'] as const) {
-      const floorAlong = dir === 'row' ? floor.w : floor.h;
+      const minAlong = dir === 'row' ? min.w : min.h;
       if (axes.includes(dir)) {
         assert.ok(
-          along(rect, dir) >= Math.min(floorAlong, along(old, dir)),
-          `${where}: ${id} went from ${along(old, dir)} to ${along(rect, dir)} against a floor of ${floorAlong}`,
+          along(rect, dir) >= Math.min(minAlong, along(old, dir)),
+          `${where}: ${id} went from ${along(old, dir)} to ${along(rect, dir)} against a minimum of ${minAlong}`,
         );
       } else {
         assert.equal(along(rect, dir), along(old, dir), `${where}: ${id} changed on the axis nobody dragged`);
@@ -828,11 +846,13 @@ function changedRatios(before: PaneNode | null, after: PaneNode | null): number 
   return a.filter((ratio, index) => ratio !== b[index]).length;
 }
 
-function checkStep(tab: PaneTab, area: Rect, where: string, rand: Random): void {
+function checkStep(tab: PaneTab, area: Rect, floor: Size, where: string, rand: Random): void {
   assert.equal(typeof tab.manual, 'boolean', `${where}: manual is not a boolean`);
   // (2) the invariants, and (1) the tiling.
   assertInvariants(tab.tree, where);
   assertTiles(tab.tree, area, where);
+  // Every pane, scaled or not, has a pty box at the floor or its own rectangle.
+  for (const [id, rect] of layout(tab.tree, area)) assertPaneScale(rect, floor, `${where}: ${id}`);
   // (4) a swap twice is nothing.
   const present = ids(tab.tree);
   if (present.length >= 2) {
@@ -844,13 +864,13 @@ function checkStep(tab: PaneTab, area: Rect, where: string, rand: Random): void 
   assert.deepEqual(roundTrip(tab), tab, `${where}: the stored form did not round-trip`);
 }
 
-function resizeStep(tab: PaneTab, area: Rect, floor: Size, rand: Random, stats: Stats, where: string): PaneTab {
+function resizeStep(tab: PaneTab, area: Rect, min: Size, rand: Random, stats: Stats, where: string): PaneTab {
   const present = ids(tab.tree);
   const id = rand.chance(0.05) ? 'nobody' : rand.pick(present);
   const edge = rand.pick(EDGES);
   const delta = randomDelta(rand);
-  const fitted = fits(tab.tree, area, floor);
-  const { tab: next, applied } = resizePane(tab, area, id, edge, delta, floor);
+  const fitted = fits(tab.tree, area, min);
+  const { tab: next, applied } = resizePane(tab, area, id, edge, delta, min);
   stats.resizes += 1;
 
   assert.ok(Math.abs(applied) <= Math.abs(delta), `${where}: applied ${applied} of ${delta}`);
@@ -859,18 +879,18 @@ function resizeStep(tab: PaneTab, area: Rect, floor: Size, rand: Random, stats: 
   assert.deepEqual(skeleton(next.tree), skeleton(tab.tree), `${where}: a resize changed the structure`);
   assert.ok(changedRatios(tab.tree, next.tree) <= 2, `${where}: more than two ratios changed`);
   const dir: Dir = edge === 'left' || edge === 'right' ? 'row' : 'column';
-  assertClamp(tab.tree, next.tree, area, floor, [dir], where);
-  // (3) a tree that fitted still fits.
+  assertClamp(tab.tree, next.tree, area, min, [dir], where);
+  // (3) a tree with every pane at its minimum or above stays that way.
   if (fitted) {
     if (applied !== 0) stats.fittingMoved += 1;
-    assert.ok(fits(next.tree, area, floor), `${where}: a resize broke a fitting tree`);
+    assert.ok(fits(next.tree, area, min), `${where}: a resize took a pane under its minimum`);
   }
   if (applied !== 0) stats.moved += 1;
   if (applied !== delta) stats.clamped += 1;
 
   // (5) an unclamped drag and its unclamped undo bring every ratio back.
   if (applied !== 0 && applied === delta) {
-    const back = resizeEdge(next.tree, area, id, edge, -delta, floor);
+    const back = resizeEdge(next.tree, area, id, edge, -delta, min);
     if (back.applied === -delta) {
       stats.undone += 1;
       assert.deepEqual(skeleton(back.tree), skeleton(tab.tree), `${where}: the undo changed the structure`);
@@ -885,14 +905,14 @@ function resizeStep(tab: PaneTab, area: Rect, floor: Size, rand: Random, stats: 
   return next;
 }
 
-function cornerStep(tab: PaneTab, area: Rect, floor: Size, rand: Random, where: string): PaneTab {
+function cornerStep(tab: PaneTab, area: Rect, min: Size, rand: Random, where: string): PaneTab {
   const id = rand.pick(ids(tab.tree));
   const corner = rand.pick(CORNERS);
-  const fitted = fits(tab.tree, area, floor);
-  const { tab: next } = resizePaneCorner(tab, area, id, corner, randomDelta(rand), randomDelta(rand), floor);
+  const fitted = fits(tab.tree, area, min);
+  const { tab: next } = resizePaneCorner(tab, area, id, corner, randomDelta(rand), randomDelta(rand), min);
   assert.deepEqual(skeleton(next.tree), skeleton(tab.tree), `${where}: a corner changed the structure`);
-  assertClamp(tab.tree, next.tree, area, floor, ['row', 'column'], where);
-  if (fitted) assert.ok(fits(next.tree, area, floor), `${where}: a corner broke a fitting tree`);
+  assertClamp(tab.tree, next.tree, area, min, ['row', 'column'], where);
+  if (fitted) assert.ok(fits(next.tree, area, min), `${where}: a corner took a pane under its minimum`);
   return next;
 }
 
@@ -988,7 +1008,10 @@ function withSeed(seed: number, run: () => void): void {
 function runSequence(seed: number, stats: Stats): void {
   const rand = random(seed);
   let area = randomBox(rand);
+  // Two minimums, as the page has them: the floor shapes the even grid and
+  // decides which panes are drawn scaled; `min` is the only thing drags stop at.
   const floor = randomFloor(rand);
+  const min = randomMin(rand, floor);
   let tab: PaneTab = EMPTY_PANE_TAB;
   let made = 0;
   for (let step = 0; step < STEPS; step += 1) {
@@ -1010,10 +1033,10 @@ function runSequence(seed: number, stats: Stats): void {
       where += ' (swap)';
     } else if (roll < 0.8) {
       where += ' (edge)';
-      tab = resizeStep(tab, area, floor, rand, stats, where);
+      tab = resizeStep(tab, area, min, rand, stats, where);
     } else if (roll < 0.9) {
       where += ' (corner)';
-      tab = cornerStep(tab, area, floor, rand, where);
+      tab = cornerStep(tab, area, min, rand, where);
     } else if (roll < 0.95) {
       tab = evenOut(tab, area, floor);
       where += ' (even out)';
@@ -1027,7 +1050,7 @@ function runSequence(seed: number, stats: Stats): void {
     if (retiles && !tab.manual) {
       assert.deepEqual(tab.tree, evenGrid(ids(tab.tree), area, floor), `${where}: an automatic tab is not an even grid`);
     }
-    checkStep(tab, area, where, rand);
+    checkStep(tab, area, floor, where, rand);
 
     // (6) the reader never throws, and what it returns holds the invariants.
     const broken = rand.chance(0.5) ? vandalise(tab, rand) : garbage(rand, 0);
@@ -1041,7 +1064,7 @@ function runSequence(seed: number, stats: Stats): void {
   }
 }
 
-test('properties over random sequences of gestures: tiling, invariants, floor, swap, undo, storage', () => {
+test('properties over random sequences of gestures: tiling, invariants, minimum, pane scale, swap, undo, storage', () => {
   const stats: Stats = { resizes: 0, moved: 0, clamped: 0, fittingMoved: 0, undone: 0, garbage: 0 };
   const seeds =
     ONLY_SEED === undefined
@@ -1050,13 +1073,13 @@ test('properties over random sequences of gestures: tiling, invariants, floor, s
   for (const seed of seeds) withSeed(seed, () => runSequence(seed, stats));
   if (ONLY_SEED !== undefined) return;
 
-  // A property that was never exercised was never checked. These floors are
-  // about half of what the 300 seeds reach, and only fail if a change to the
-  // generator stops it reaching the cases that matter.
+  // A property that was never exercised was never checked. These thresholds
+  // are about half of what the 300 seeds reach, and only fail if a change to
+  // the generator stops it reaching the cases that matter.
   assert.ok(stats.resizes > 2000, `only ${stats.resizes} resizes`);
   assert.ok(stats.moved > 750, `only ${stats.moved} resizes moved a border`);
   assert.ok(stats.clamped > 1500, `only ${stats.clamped} resizes were clamped`);
-  assert.ok(stats.fittingMoved > 600,`only ${stats.fittingMoved} resizes moved a border in a fitting tree`);
+  assert.ok(stats.fittingMoved > 600, `only ${stats.fittingMoved} resizes moved a border with every pane at its minimum`);
   assert.ok(stats.undone > 450, `only ${stats.undone} resizes were undone`);
   assert.ok(stats.garbage > 10_000, `only ${stats.garbage} broken records were read`);
 });
@@ -1074,112 +1097,94 @@ test('the reader survives pure garbage', () => {
 });
 
 /* ------------------------------------------------------------------ *
- * scaleToFit
+ * The floor scales a pane; it does not stop a drag
  * ------------------------------------------------------------------ */
 
-const asRect = (size: { readonly w: number; readonly h: number }): Rect => box(size.w, size.h);
-
-test('twelve terminals on 1080p are drawn at three quarters, and their rows can be resized again', () => {
+test('twelve panes on 1080p: a column border and a row border both move, and each pane under the floor is scaled on its own', () => {
   const tree = evenGrid(names(12), HD, FLOOR);
   assert.equal(fits(tree, HD, FLOOR), false, 'twelve do not fit 1080p at 8 × 17 px cells');
-  const { scale, virtual } = scaleToFit(tree, HD, FLOOR);
-  // Four columns need 4 × 640 = 2560 virtual pixels; 1920 / 2560 is the scale.
-  assert.equal(scale, 0.75);
-  assert.deepEqual(virtual, { w: 2560, h: 1440 });
-  assert.ok(fits(tree, asRect(virtual), FLOOR));
-  // On the screen every border was frozen; in the virtual box a row border moves.
-  assert.equal(resizeEdge(tree, HD, 't1', 'bottom', 50, FLOOR).applied, 0);
-  const rows = resizeEdge(tree, asRect(virtual), 't1', 'bottom', 50, FLOOR);
-  assert.equal(rows.applied, 50);
-  assert.ok(fits(rows.tree, asRect(virtual), FLOOR));
-  // The columns decided the scale, so at it they sit exactly on the floor and
-  // their borders still cannot move: the least enlargement leaves no room there.
-  assert.equal(resizeEdge(tree, asRect(virtual), 't1', 'right', 50, FLOOR).applied, 0);
-  assert.equal(resizeEdge(tree, asRect(virtual), 't1', 'right', -50, FLOOR).applied, 0);
-});
 
-test('a uniform scale keeps the even grid the same shape', () => {
-  for (let count = 1; count <= 12; count += 1) {
-    const tree = evenGrid(names(count), HD, FLOOR);
-    const { virtual } = scaleToFit(tree, HD, FLOOR);
-    assert.deepEqual(shape(evenGrid(names(count), asRect(virtual), FLOOR)), shape(tree), `${count} terminals`);
+  // An interior column border, t1|t2: both are 480 wide, far above a 160 minimum.
+  const columns = resizeEdge(tree, HD, 't1', 'right', 100, SCREEN_MIN);
+  assert.equal(columns.applied, 100);
+  // An interior row border, the first row's and the second's: both 360 high.
+  const rows = resizeEdge(columns.tree, HD, 't1', 'bottom', 60, SCREEN_MIN);
+  assert.equal(rows.applied, 60);
+  // What stops a drag is the screen minimum, not the floor: t2 gives way to 160.
+  const far = resizeEdge(tree, HD, 't1', 'right', 1000, SCREEN_MIN);
+  assert.equal(far.applied, 320);
+  assert.equal(rectOf(far.tree, HD, 't2').w, SCREEN_MIN.w);
+
+  const placed = layout(rows.tree, HD);
+  for (const [id, rect] of placed) {
+    const { scale, pty } = paneScale(rect, FLOOR);
+    assert.ok(scale < 1, `${id} at ${JSON.stringify(rect)} is under the floor and drawn at ${scale}`);
+    assert.ok(pty.w >= FLOOR.w && pty.h >= FLOOR.h, `${id}'s pty box ${JSON.stringify(pty)} is under the floor`);
   }
+  // One scale per pane: t1 grew to 580 × 420, t2 shrank to 380 wide, and t5's
+  // row lost 60 px of height, which decides its scale rather than its width.
+  assert.equal(paneScale(placed.get('t1')!, FLOOR).scale, 580 / 640);
+  assert.equal(paneScale(placed.get('t2')!, FLOOR).scale, 380 / 640);
+  assert.equal(paneScale(placed.get('t5')!, FLOOR).scale, 300 / 408);
 });
 
-test('a tree that fits is drawn at exactly 1, in the screen box itself', () => {
-  assert.deepEqual(scaleToFit(evenGrid(names(4), HD, FLOOR), HD, FLOOR), { scale: 1, virtual: { w: 1920, h: 1080 } });
-  assert.deepEqual(scaleToFit(null, HD, FLOOR), { scale: 1, virtual: { w: 1920, h: 1080 } });
-  // Nothing is drawn in an empty box, so there is nothing to scale.
-  assert.deepEqual(scaleToFit(evenGrid(names(4), HD, FLOOR), { w: 0, h: 1080 }, FLOOR), {
-    scale: 1,
-    virtual: { w: 0, h: 1080 },
-  });
+test('a pane at or above the floor is drawn as it is; under it, its pty keeps the floor and the pane’s aspect', () => {
+  assert.deepEqual(paneScale({ w: 800, h: 600 }, FLOOR), { scale: 1, pty: { w: 800, h: 600 } });
+  assert.deepEqual(paneScale({ w: 640, h: 408 }, FLOOR), { scale: 1, pty: { w: 640, h: 408 } });
+  // 480 × 360: a quarter short across, less than that down; the pty is 640 × 480.
+  assert.deepEqual(paneScale({ w: 480, h: 360 }, FLOOR), { scale: 0.75, pty: { w: 640, h: 480 } });
+  // Tall and narrow: the width decides, and the pty stays tall.
+  assert.deepEqual(paneScale({ w: 320, h: 900 }, FLOOR), { scale: 0.5, pty: { w: 640, h: 1800 } });
+  // Wide and short: the height decides.
+  assert.deepEqual(paneScale({ w: 1600, h: 204 }, FLOOR), { scale: 0.5, pty: { w: 3200, h: 408 } });
 });
 
-/** A tree as the grid page could hold one: re-tiled or split, then dragged about. */
-function randomTree(rand: Random): PaneNode | null {
-  const list = names(rand.int(0, 16));
-  let tree: PaneNode | null = rand.chance(0.4)
-    ? evenGrid(list, randomBox(rand), randomFloor(rand))
-    : list.reduce<PaneNode | null>((grown, id) => splitLargest(grown, id, randomBox(rand)), null);
-  for (let drags = rand.int(0, 6); drags > 0; drags -= 1) {
-    const present = ids(tree);
-    if (present.length < 2) break;
-    tree = resizeEdge(tree, HD, rand.pick(present), rand.pick(EDGES), rand.int(-300, 300), { w: 60, h: 60 }).tree;
+test('a pane with an empty side has nothing to draw, and a floor of zero asks nothing', () => {
+  for (const rect of [
+    { w: 0, h: 300 },
+    { w: 300, h: 0 },
+    { w: -5, h: 300 },
+    { w: Number.NaN, h: 300 },
+  ]) {
+    assert.deepEqual(paneScale(rect, FLOOR), { scale: 1, pty: { w: 0, h: 0 } }, JSON.stringify(rect));
   }
-  return tree;
+  assert.deepEqual(paneScale({ w: 100, h: 50 }, { w: 0, h: 0 }), { scale: 1, pty: { w: 100, h: 50 } });
+  assert.deepEqual(paneScale({ w: 100, h: 50 }, { w: 0, h: 100 }), { scale: 0.5, pty: { w: 200, h: 100 } });
+});
+
+/** The properties of one pane's scale; also run on every pane the gesture sequences lay out. */
+function assertPaneScale(rect: Size, floor: Size, where: string): void {
+  const { scale, pty } = paneScale(rect, floor);
+  if (!(rect.w > 0) || !(rect.h > 0)) {
+    assert.deepEqual({ scale, pty }, { scale: 1, pty: { w: 0, h: 0 } }, `${where}: an empty pane`);
+    return;
+  }
+  assert.ok(scale > 0 && scale <= 1, `${where}: scale ${scale}`);
+  const under = rect.w < floor.w || rect.h < floor.h;
+  assert.equal(scale < 1, under, `${where}: scaled ${scale} although ${under ? '' : 'not '}under the floor`);
+  if (scale === 1) {
+    assert.deepEqual(pty, { w: rect.w, h: rect.h }, `${where}: a pane at its own size has its own box`);
+  } else {
+    assert.ok(pty.w >= floor.w && pty.h >= floor.h, `${where}: pty ${JSON.stringify(pty)} under ${JSON.stringify(floor)}`);
+  }
+  const aspect = rect.w / rect.h;
+  assert.ok(
+    Math.abs(pty.w / pty.h - aspect) <= 1e-9 * Math.max(1, aspect),
+    `${where}: the pty box ${JSON.stringify(pty)} lost the aspect of ${JSON.stringify(rect)}`,
+  );
 }
 
-test('scaleToFit over random trees: one factor, a virtual box that fits, and none smaller that does', () => {
-  let scaled = 0;
-  for (let seed = 1; seed <= 600; seed += 1) {
+test('paneScale over random panes: one factor, a pty box at the floor or above, the pane’s own aspect', () => {
+  for (let seed = 1; seed <= 5000; seed += 1) {
     withSeed(seed, () => {
-      const rand = random(seed * 104_729);
-      const tree = randomTree(rand);
-      const area = rand.chance(0.15)
-        ? box(rand.int(1, 60), rand.int(1, 60))
-        : box(rand.int(200, 3840), rand.int(150, 2160));
-      const floor = randomFloor(rand);
-      const { scale, virtual } = scaleToFit(tree, area, floor);
-
-      assert.ok(scale > 0 && scale <= 1, `scale ${scale}`);
-      assert.ok(Number.isInteger(virtual.w) && Number.isInteger(virtual.h), `virtual ${JSON.stringify(virtual)}`);
-      assert.deepEqual(
-        virtual,
-        { w: Math.ceil(area.w / scale - 1e-7), h: Math.ceil(area.h / scale - 1e-7) },
-        'the virtual box is the screen box over the scale, rounded up',
-      );
-      // Drawn at `scale`, it covers the screen and runs past it by under a pixel.
-      for (const [drawn, screen] of [
-        [virtual.w * scale, area.w],
-        [virtual.h * scale, area.h],
-      ] as const) {
-        assert.ok(drawn >= screen - 1e-6 && drawn < screen + 1, `drawn ${drawn} on a screen of ${screen}`);
-      }
-      assert.ok(fits(tree, asRect(virtual), floor), `the tree does not fit ${JSON.stringify(virtual)}`);
-      assert.equal(scale === 1, fits(tree, area, floor), 'scale is 1 exactly when the screen is enough');
-      if (scale === 1) return;
-      scaled += 1;
-
-      // Minimal: one or two pixels less on either axis, at the same aspect, is short.
-      const axes: readonly (readonly [number, number])[] = [
-        [area.w, virtual.w],
-        [area.h, virtual.h],
-      ];
-      for (const less of [1, 2]) {
-        for (const [screen, current] of axes) {
-          if (current - less < 1) continue;
-          const larger: number = screen / (current - less);
-          if (larger > 1) continue;
-          const smaller: Size = { w: Math.ceil(area.w / larger - 1e-7), h: Math.ceil(area.h / larger - 1e-7) };
-          assert.equal(
-            fits(tree, asRect(smaller), floor),
-            false,
-            `${JSON.stringify(smaller)} also fits, so ${JSON.stringify(virtual)} is not the least enlargement`,
-          );
-        }
-      }
+      const rand = random(seed * 15_485_863);
+      const side = (lo: number, hi: number): number =>
+        rand.chance(0.5) ? rand.int(lo, hi) : lo + rand.next() * (hi - lo);
+      const rect: Size = rand.chance(0.2)
+        ? { w: side(0.01, 60), h: side(0.01, 60) }
+        : { w: side(1, 4000), h: side(1, 2400) };
+      const floor: Size = { w: side(1, 1000), h: side(1, 600) };
+      assertPaneScale(rect, floor, 'random pane');
     });
   }
-  assert.ok(scaled > 200, `only ${scaled} of the random trees needed scaling`);
 });

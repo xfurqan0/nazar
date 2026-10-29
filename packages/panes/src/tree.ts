@@ -35,23 +35,18 @@
  * converts the 80 × 24 cell floor into pixels, owns the pseudo-terminals, and
  * decides when a tree is stored.
  *
- * **Below the floor, the whole tab is scaled, and it is scaled as one.** When
- * the terminals do not all fit at the floor — twelve on a 1080p screen do not —
- * {@link scaleToFit} gives one factor for both axes and a *virtual* box, the
- * screen box divided by it, in which every terminal is at or above the floor.
- * Everything else here then works in virtual pixels: `layout`, `fits`,
- * `resizeEdge`, `resizeCorner` and the tab helpers all take the virtual box in
- * place of the screen's, the page draws the result scaled by `scale`, and it
- * divides a pointer's movement by `scale` before handing it in. The floor rule
- * holds in virtual space, so a tab that was frozen — every terminal under the
- * floor, none allowed to shrink — can be resized again. Not every border,
- * though: the scale is the least enlargement, so the terminals that decided it
- * sit exactly on the floor along that axis, and the borders between them stay
- * put; the borders along the other axis move. The automatic
- * grid comes out the same shape in either box: a uniform scale keeps the
- * aspect ratio, and `evenGrid` judges shape by aspect alone. Keep one scale for
- * the length of a gesture and work it out again when the gesture ends; a scale
- * that followed the pointer would zoom the grid under it.
+ * **Two different minimums, and only one of them stops a drag.** The *floor*
+ * is the pseudo-terminal's: 80 × 24 cells, under which agent TUIs break. It
+ * shapes the automatic grid (`evenGrid`) and answers "does anything need
+ * scaling" (`fits`), and it never clamps a drag. The *min* is the screen's: the
+ * smallest a pane may be drawn and still be seen and grabbed, far below the
+ * floor, and it is the only thing the resizes clamp against. A pane dragged
+ * under the floor is not refused, it is drawn scaled — `docs/PANES.md`, answer
+ * 2: its pseudo-terminal stays at 80 × 24 and the pane draws it smaller. That
+ * is per pane, not per tab. So the page lays the tree out in screen pixels,
+ * resizes it against `min`, and then asks {@link paneScale} about each pane on
+ * its own: the pseudo-terminal's columns and rows come from the `pty` box it
+ * returns, never from the drawn rectangle.
  */
 
 /** `row`: children side by side, left to right. `column`: stacked, top to bottom. */
@@ -86,7 +81,7 @@ export interface Rect {
   readonly h: number;
 }
 
-/** A size in pixels: the floor a terminal should not be made smaller than. */
+/** A size in pixels: a box, a pseudo-terminal's floor, or the least a pane is drawn at. */
 export interface Size {
   readonly w: number;
   readonly h: number;
@@ -340,10 +335,11 @@ export function layout(tree: PaneNode | null, box: Rect): Map<string, Rect> {
 }
 
 /**
- * Whether every terminal is at or above the floor.
- *
- * When it is not, the page draws the grid scaled instead of reflowing it: a
- * pseudo-terminal below 80 × 24 is where agent TUIs break (`docs/PANES.md`).
+ * Whether every terminal is at or above the floor — whether anything in the
+ * tab has to be drawn scaled. A pseudo-terminal below 80 × 24 is where agent
+ * TUIs break (`docs/PANES.md`), so a pane under it is scaled rather than
+ * reflowed, each on its own ({@link paneScale}). Nothing here refuses a drag
+ * for it: the resizes clamp only against the on-screen `min`.
  */
 export function fits(tree: PaneNode | null, box: Rect, floor: Size): boolean {
   for (const rect of layout(tree, box).values()) {
@@ -353,129 +349,52 @@ export function fits(tree: PaneNode | null, box: Rect, floor: Size): boolean {
 }
 
 /* ------------------------------------------------------------------ *
- * Below the floor
+ * One pane under the floor
  * ------------------------------------------------------------------ */
 
-/** What {@link scaleToFit} returns. */
-export interface Scaled {
-  /** Screen pixels per virtual pixel, the same on both axes: `0 < scale <= 1`. */
+/** What {@link paneScale} returns. */
+export interface PaneScale {
+  /** Screen pixels per pseudo-terminal pixel, the same on both axes: `0 < scale <= 1`. */
   readonly scale: number;
-  /** The box to lay the tree out in: the screen box over `scale`, rounded up to whole pixels. */
-  readonly virtual: Size;
+  /**
+   * The box the terminal is laid out in before it is drawn at `scale`. The
+   * pseudo-terminal's columns and rows come from this, never from the drawn
+   * rectangle.
+   */
+  readonly pty: Size;
 }
-
-/** How far a quotient may sit above a whole number and still be read as it. */
-const PIXEL_TOLERANCE = 1e-7;
 
 /**
- * How many one-pixel steps {@link scaleToFit} takes before it settles for a
- * scale that surely fits instead of the largest one. A real grid needs tens;
- * only a share smaller than any hand could drag — a hand-edited file — needs
- * more, and it gets a slightly smaller grid rather than a hung page.
+ * How one pane draws its pseudo-terminal: at its own size, or scaled.
+ *
+ * A pane at or above the floor on both axes is drawn as it is: scale 1, and
+ * the pty box is the pane's own rectangle. A pane under the floor on either
+ * axis keeps a pseudo-terminal of at least the floor on both and draws it
+ * smaller by one factor, the larger of the two shortfalls — one factor so the
+ * text shrinks evenly, and the pty box keeps the pane's own aspect ratio rather
+ * than the floor's. It is exactly the floor on the axis that set the scale and
+ * more than it on the other, so a tall narrow pane gets a tall pty.
+ *
+ * Each pane is asked on its own. Twelve panes on one screen can be at twelve
+ * scales, and a drag that takes one pane under the floor changes that pane's
+ * scale and nobody else's.
+ *
+ * Not rounded: the page divides by its cell size and takes whole columns and
+ * rows. A side of zero or less has nothing to draw — scale 1 and a zero box —
+ * and a floor of zero or less on an axis asks nothing of that axis.
  */
-const MAX_SCALE_STEPS = 100_000;
-
-/** Smaller than this, a tab is not drawn at all; nothing asks for less but a broken file. */
-const MIN_SCALE = 1e-6;
-
-/** One terminal's share of the box on each axis, and how many splits round it there. */
-interface Share {
-  readonly w: number;
-  readonly h: number;
-  readonly roundsW: number;
-  readonly roundsH: number;
-}
-
-function sharesOfBox(tree: PaneNode): Share[] {
-  const found: Share[] = [];
-  const visit = (node: PaneNode, share: Share): void => {
-    if (node.kind === 'leaf') {
-      found.push(share);
-      return;
-    }
-    node.children.forEach((child, index) => {
-      const ratio = node.ratios[index] ?? 0;
-      visit(
-        child,
-        node.dir === 'row'
-          ? { ...share, w: share.w * ratio, roundsW: share.roundsW + 1 }
-          : { ...share, h: share.h * ratio, roundsH: share.roundsH + 1 },
-      );
-    });
+export function paneScale(rect: Size, floor: Size): PaneScale {
+  if (!(rect.w > 0) || !(rect.h > 0)) return { scale: 1, pty: { w: 0, h: 0 } };
+  let scale = 1;
+  if (floor.w > 0) scale = Math.min(scale, rect.w / floor.w);
+  if (floor.h > 0) scale = Math.min(scale, rect.h / floor.h);
+  if (scale === 1) return { scale, pty: { w: rect.w, h: rect.h } };
+  // Dividing back can land an ulp under the floor on the axis that set the
+  // scale; the floor is the promise, so the pty box is held to it.
+  return {
+    scale,
+    pty: { w: Math.max(floor.w, rect.w / scale), h: Math.max(floor.h, rect.h / scale) },
   };
-  visit(tree, { w: 1, h: 1, roundsW: 0, roundsH: 0 });
-  return found;
-}
-
-/**
- * The one factor a tab is drawn smaller by so every terminal is at the floor.
- *
- * `1` exactly when the tree already fits the box. Otherwise the largest scale
- * whose virtual box — the box over the scale, rounded up — fits: the least the
- * grid can be enlarged. Of the scales that give the same virtual box, the one
- * returned fills the screen exactly on one axis; on the other the drawn grid
- * runs past the box by less than one screen pixel, which the page clips.
- *
- * **How it is found.** Each terminal's share of the box on each axis is the
- * product of the ratios along its path, and the rounding of its borders moves
- * it by less than a pixel per split on that axis. So two bounds come from the
- * shares alone: a scale at and above which some terminal surely ends short,
- * and one at and below which every terminal surely fits. Between them rounding
- * decides, in both directions — a terminal whose share is 639.75 pixels may
- * still be drawn 640 wide — so the search starts at the first bound, enlarges
- * the virtual box a pixel at a time on whichever axis grows first as the scale
- * comes down, and stops at the first box `fits` accepts. Every box larger than
- * the screen and smaller than that one was either tried or surely too small,
- * which is what makes the scale the largest, and not merely one that works.
- *
- * Starting from the shares' own answer — each terminal exactly at the floor —
- * would be simpler and would usually agree; the minimality test is what showed
- * it does not always, because rounding can also be generous.
- *
- * An empty tree, or a box with an empty side, has nothing to draw: scale 1.
- */
-export function scaleToFit(tree: PaneNode | null, box: Size, floor: Size): Scaled {
-  const whole = (value: number): number => Math.max(0, Math.ceil(value - PIXEL_TOLERANCE));
-  const at = (scale: number): Size => ({ w: whole(box.w / scale), h: whole(box.h / scale) });
-  const fitsIn = (size: Size): boolean => fits(tree, { x: 0, y: 0, w: size.w, h: size.h }, floor);
-  const natural: Scaled = { scale: 1, virtual: at(1) };
-  if (tree === null || !(box.w > 0) || !(box.h > 0) || fitsIn(natural.virtual)) return natural;
-
-  let short = 1;
-  let safe = 1;
-  for (const share of sharesOfBox(tree)) {
-    const axes = [
-      [box.w, share.w, share.roundsW, floor.w],
-      [box.h, share.h, share.roundsH, floor.h],
-    ] as const;
-    for (const [length, part, rounds, least] of axes) {
-      if (!(least > 0)) continue;
-      // Drawn under `part × virtual + rounds`; short for certain once that is a
-      // pixel under the floor, allowing the up-to-a-pixel the virtual is rounded up.
-      const room = least - rounds - 1 - part;
-      if (room > 0) short = Math.min(short, (length * part) / room);
-      // Drawn over `part × virtual − rounds`; at the floor for certain from here.
-      safe = Math.min(safe, (length * part) / (least + rounds + 1));
-    }
-  }
-
-  let size = at(short);
-  for (let step = 0; step < MAX_SCALE_STEPS; step += 1) {
-    // The axis whose length reaches the next whole pixel first, as the scale comes down.
-    const across = box.w / size.w;
-    const down = box.h / size.h;
-    const tie = Math.abs(across - down) <= 1e-12 * Math.max(across, down);
-    const grown = {
-      w: size.w + (across > down || tie ? 1 : 0),
-      h: size.h + (down > across || tie ? 1 : 0),
-    };
-    const scale = Math.max(box.w / grown.w, box.h / grown.h);
-    const virtual = at(scale);
-    if (fitsIn(virtual)) return { scale, virtual };
-    size = virtual;
-  }
-  const settled = Math.max(safe, MIN_SCALE);
-  return { scale: settled, virtual: at(settled) };
 }
 
 /* ------------------------------------------------------------------ *
@@ -633,24 +552,27 @@ export function swap(tree: PaneNode | null, a: string, b: string): PaneNode | nu
  * inside them scales with them, and every other ratio in the tree stays as it
  * was.
  *
- * **The clamp.** No terminal in either of the two branches ends narrower (or
- * shorter) than the floor, or than its own size before the drag if it was
- * already below the floor — a drag never pushes a terminal under 80 × 24 and
- * never makes one that is already under it smaller. `applied` is the part of
- * `delta` that was used, so the page can stop the border under the pointer.
+ * **The clamp.** `min` is the smallest a pane may be drawn on screen — not the
+ * pseudo-terminal floor, which never stops a drag: a pane taken under the floor
+ * is drawn scaled instead ({@link paneScale}). No terminal in either of the two
+ * branches ends narrower (or shorter) than `min`, or than its own size before
+ * the drag if it was already below `min` — a drag never shrinks a pane past
+ * being seen and grabbed, and never makes one that is already past it smaller.
+ * `applied` is the part of `delta` that was used, so the page can stop the
+ * border under the pointer.
  *
  * The minimum length of a branch along the axis is worked out first, then the
  * result is checked in real, rounded pixels and backed off a pixel at a time if
  * rounding put a terminal one pixel short. The minimum, recursively:
  *
- * - a terminal: the floor, or its size before the drag if that is smaller —
- *   and never less than one pixel, so a ratio cannot reach zero;
+ * - a terminal: `min`, or its size before the drag if that is smaller — and
+ *   never less than one pixel, so a ratio cannot reach zero;
  * - a split across the axis: the largest of its children's minimums, since each
  *   child spans the split's whole length;
  * - a split along the axis: the largest of `minimum / ratio` over its children.
  *   Not the *sum* of the minimums: the ratios inside the branch do not change,
  *   so the branch shrinks proportionally, and it is too small as soon as its
- *   smallest-ratio child hits its floor. A sum would let a 600 + 200 pair be
+ *   smallest-ratio child hits its minimum. A sum would let a 600 + 200 pair be
  *   squeezed to 300 and leave the 200 at 75.
  */
 export function resizeEdge(
@@ -659,7 +581,7 @@ export function resizeEdge(
   id: string,
   edge: Edge,
   delta: number,
-  floor: Size,
+  min: Size,
 ): Resized {
   const unchanged: Resized = { tree, applied: 0 };
   if (tree === null || !Number.isFinite(delta) || delta === 0) return unchanged;
@@ -690,7 +612,7 @@ export function resizeEdge(
       rect: link.rect,
       first: Math.min(link.index, neighbour),
       delta,
-      floor,
+      min,
     });
   }
   return unchanged;
@@ -704,11 +626,12 @@ interface Border {
   /** The child before the border; the one after is `first + 1`. */
   readonly first: number;
   readonly delta: number;
-  readonly floor: Size;
+  /** The least a pane is drawn at on screen. */
+  readonly min: Size;
 }
 
 function moveBorder(tree: PaneNode, box: Rect, border: Border): Resized {
-  const { at, split, rect, first, delta, floor } = border;
+  const { at, split, rect, first, delta, min } = border;
   const unchanged: Resized = { tree, applied: 0 };
   const row = split.dir === 'row';
   const length = row ? rect.w : rect.h;
@@ -720,9 +643,9 @@ function moveBorder(tree: PaneNode, box: Rect, border: Border): Resized {
   if (ratioBefore === undefined || ratioAfter === undefined) return unchanged;
 
   const along = (one: Rect): number => (row ? one.w : one.h);
-  const floorAlong = row ? floor.w : floor.h;
+  const minAlong = row ? min.w : min.h;
   const was = layout(tree, box);
-  const least = (leafId: string): number => Math.min(floorAlong, along(was.get(leafId) ?? ZERO_RECT));
+  const least = (leafId: string): number => Math.min(minAlong, along(was.get(leafId) ?? ZERO_RECT));
 
   const minimum = (node: PaneNode): number => {
     if (node.kind === 'leaf') return Math.max(1, least(node.id));
@@ -760,9 +683,10 @@ function moveBorder(tree: PaneNode, box: Rect, border: Border): Resized {
 
 /**
  * Drag a corner: the horizontal edge (top or bottom) by `dy` first, then the
- * vertical edge (left or right) by `dx`, each clamped as {@link resizeEdge}
- * clamps it. The two never interfere — one changes only heights and the other
- * only widths — so the order is a convention, not a choice that shows.
+ * vertical edge (left or right) by `dx`, each clamped against `min` — the least
+ * a pane is drawn at on screen — as {@link resizeEdge} clamps it. The two never
+ * interfere — one changes only heights and the other only widths — so the order
+ * is a convention, not a choice that shows.
  */
 export function resizeCorner(
   tree: PaneNode | null,
@@ -771,12 +695,12 @@ export function resizeCorner(
   corner: Corner,
   dx: number,
   dy: number,
-  floor: Size,
+  min: Size,
 ): CornerResized {
   const topOrBottom: Edge = corner === 'top-left' || corner === 'top-right' ? 'top' : 'bottom';
   const leftOrRight: Edge = corner === 'top-left' || corner === 'bottom-left' ? 'left' : 'right';
-  const vertical = resizeEdge(tree, box, id, topOrBottom, dy, floor);
-  const horizontal = resizeEdge(vertical.tree, box, id, leftOrRight, dx, floor);
+  const vertical = resizeEdge(tree, box, id, topOrBottom, dy, min);
+  const horizontal = resizeEdge(vertical.tree, box, id, leftOrRight, dx, min);
   return { tree: horizontal.tree, applied: { dx: horizontal.applied, dy: vertical.applied } };
 }
 
@@ -814,9 +738,10 @@ export function closePane(tab: PaneTab, id: string, box: Rect, floor: Size): Pan
 }
 
 /**
- * A dragged edge. The tab turns manual only when the border actually moved: a
- * press on a screen edge, or a drag the clamp swallowed whole, set no size, and
- * a tab that changed nothing should not stop laying itself out.
+ * A dragged edge, clamped against `min`, the least a pane is drawn at on
+ * screen. The tab turns manual only when the border actually moved: a press on
+ * a screen edge, or a drag the clamp swallowed whole, set no size, and a tab
+ * that changed nothing should not stop laying itself out.
  */
 export function resizePane(
   tab: PaneTab,
@@ -824,9 +749,9 @@ export function resizePane(
   id: string,
   edge: Edge,
   delta: number,
-  floor: Size,
+  min: Size,
 ): { readonly tab: PaneTab; readonly applied: number } {
-  const moved = resizeEdge(tab.tree, box, id, edge, delta, floor);
+  const moved = resizeEdge(tab.tree, box, id, edge, delta, min);
   if (moved.applied === 0) return { tab, applied: 0 };
   return { tab: { tree: moved.tree, manual: true }, applied: moved.applied };
 }
@@ -839,9 +764,9 @@ export function resizePaneCorner(
   corner: Corner,
   dx: number,
   dy: number,
-  floor: Size,
+  min: Size,
 ): { readonly tab: PaneTab; readonly applied: { readonly dx: number; readonly dy: number } } {
-  const moved = resizeCorner(tab.tree, box, id, corner, dx, dy, floor);
+  const moved = resizeCorner(tab.tree, box, id, corner, dx, dy, min);
   if (moved.applied.dx === 0 && moved.applied.dy === 0) return { tab, applied: moved.applied };
   return { tab: { tree: moved.tree, manual: true }, applied: moved.applied };
 }
