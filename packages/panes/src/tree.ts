@@ -34,6 +34,24 @@
  * This file is the model and nothing else. Pixels in, pixels out: the caller
  * converts the 80 × 24 cell floor into pixels, owns the pseudo-terminals, and
  * decides when a tree is stored.
+ *
+ * **Below the floor, the whole tab is scaled, and it is scaled as one.** When
+ * the terminals do not all fit at the floor — twelve on a 1080p screen do not —
+ * {@link scaleToFit} gives one factor for both axes and a *virtual* box, the
+ * screen box divided by it, in which every terminal is at or above the floor.
+ * Everything else here then works in virtual pixels: `layout`, `fits`,
+ * `resizeEdge`, `resizeCorner` and the tab helpers all take the virtual box in
+ * place of the screen's, the page draws the result scaled by `scale`, and it
+ * divides a pointer's movement by `scale` before handing it in. The floor rule
+ * holds in virtual space, so a tab that was frozen — every terminal under the
+ * floor, none allowed to shrink — can be resized again. Not every border,
+ * though: the scale is the least enlargement, so the terminals that decided it
+ * sit exactly on the floor along that axis, and the borders between them stay
+ * put; the borders along the other axis move. The automatic
+ * grid comes out the same shape in either box: a uniform scale keeps the
+ * aspect ratio, and `evenGrid` judges shape by aspect alone. Keep one scale for
+ * the length of a gesture and work it out again when the gesture ends; a scale
+ * that followed the pointer would zoom the grid under it.
  */
 
 /** `row`: children side by side, left to right. `column`: stacked, top to bottom. */
@@ -332,6 +350,132 @@ export function fits(tree: PaneNode | null, box: Rect, floor: Size): boolean {
     if (rect.w < floor.w || rect.h < floor.h) return false;
   }
   return true;
+}
+
+/* ------------------------------------------------------------------ *
+ * Below the floor
+ * ------------------------------------------------------------------ */
+
+/** What {@link scaleToFit} returns. */
+export interface Scaled {
+  /** Screen pixels per virtual pixel, the same on both axes: `0 < scale <= 1`. */
+  readonly scale: number;
+  /** The box to lay the tree out in: the screen box over `scale`, rounded up to whole pixels. */
+  readonly virtual: Size;
+}
+
+/** How far a quotient may sit above a whole number and still be read as it. */
+const PIXEL_TOLERANCE = 1e-7;
+
+/**
+ * How many one-pixel steps {@link scaleToFit} takes before it settles for a
+ * scale that surely fits instead of the largest one. A real grid needs tens;
+ * only a share smaller than any hand could drag — a hand-edited file — needs
+ * more, and it gets a slightly smaller grid rather than a hung page.
+ */
+const MAX_SCALE_STEPS = 100_000;
+
+/** Smaller than this, a tab is not drawn at all; nothing asks for less but a broken file. */
+const MIN_SCALE = 1e-6;
+
+/** One terminal's share of the box on each axis, and how many splits round it there. */
+interface Share {
+  readonly w: number;
+  readonly h: number;
+  readonly roundsW: number;
+  readonly roundsH: number;
+}
+
+function sharesOfBox(tree: PaneNode): Share[] {
+  const found: Share[] = [];
+  const visit = (node: PaneNode, share: Share): void => {
+    if (node.kind === 'leaf') {
+      found.push(share);
+      return;
+    }
+    node.children.forEach((child, index) => {
+      const ratio = node.ratios[index] ?? 0;
+      visit(
+        child,
+        node.dir === 'row'
+          ? { ...share, w: share.w * ratio, roundsW: share.roundsW + 1 }
+          : { ...share, h: share.h * ratio, roundsH: share.roundsH + 1 },
+      );
+    });
+  };
+  visit(tree, { w: 1, h: 1, roundsW: 0, roundsH: 0 });
+  return found;
+}
+
+/**
+ * The one factor a tab is drawn smaller by so every terminal is at the floor.
+ *
+ * `1` exactly when the tree already fits the box. Otherwise the largest scale
+ * whose virtual box — the box over the scale, rounded up — fits: the least the
+ * grid can be enlarged. Of the scales that give the same virtual box, the one
+ * returned fills the screen exactly on one axis; on the other the drawn grid
+ * runs past the box by less than one screen pixel, which the page clips.
+ *
+ * **How it is found.** Each terminal's share of the box on each axis is the
+ * product of the ratios along its path, and the rounding of its borders moves
+ * it by less than a pixel per split on that axis. So two bounds come from the
+ * shares alone: a scale at and above which some terminal surely ends short,
+ * and one at and below which every terminal surely fits. Between them rounding
+ * decides, in both directions — a terminal whose share is 639.75 pixels may
+ * still be drawn 640 wide — so the search starts at the first bound, enlarges
+ * the virtual box a pixel at a time on whichever axis grows first as the scale
+ * comes down, and stops at the first box `fits` accepts. Every box larger than
+ * the screen and smaller than that one was either tried or surely too small,
+ * which is what makes the scale the largest, and not merely one that works.
+ *
+ * Starting from the shares' own answer — each terminal exactly at the floor —
+ * would be simpler and would usually agree; the minimality test is what showed
+ * it does not always, because rounding can also be generous.
+ *
+ * An empty tree, or a box with an empty side, has nothing to draw: scale 1.
+ */
+export function scaleToFit(tree: PaneNode | null, box: Size, floor: Size): Scaled {
+  const whole = (value: number): number => Math.max(0, Math.ceil(value - PIXEL_TOLERANCE));
+  const at = (scale: number): Size => ({ w: whole(box.w / scale), h: whole(box.h / scale) });
+  const fitsIn = (size: Size): boolean => fits(tree, { x: 0, y: 0, w: size.w, h: size.h }, floor);
+  const natural: Scaled = { scale: 1, virtual: at(1) };
+  if (tree === null || !(box.w > 0) || !(box.h > 0) || fitsIn(natural.virtual)) return natural;
+
+  let short = 1;
+  let safe = 1;
+  for (const share of sharesOfBox(tree)) {
+    const axes = [
+      [box.w, share.w, share.roundsW, floor.w],
+      [box.h, share.h, share.roundsH, floor.h],
+    ] as const;
+    for (const [length, part, rounds, least] of axes) {
+      if (!(least > 0)) continue;
+      // Drawn under `part × virtual + rounds`; short for certain once that is a
+      // pixel under the floor, allowing the up-to-a-pixel the virtual is rounded up.
+      const room = least - rounds - 1 - part;
+      if (room > 0) short = Math.min(short, (length * part) / room);
+      // Drawn over `part × virtual − rounds`; at the floor for certain from here.
+      safe = Math.min(safe, (length * part) / (least + rounds + 1));
+    }
+  }
+
+  let size = at(short);
+  for (let step = 0; step < MAX_SCALE_STEPS; step += 1) {
+    // The axis whose length reaches the next whole pixel first, as the scale comes down.
+    const across = box.w / size.w;
+    const down = box.h / size.h;
+    const tie = Math.abs(across - down) <= 1e-12 * Math.max(across, down);
+    const grown = {
+      w: size.w + (across > down || tie ? 1 : 0),
+      h: size.h + (down > across || tie ? 1 : 0),
+    };
+    const scale = Math.max(box.w / grown.w, box.h / grown.h);
+    const virtual = at(scale);
+    if (fitsIn(virtual)) return { scale, virtual };
+    size = virtual;
+  }
+  const settled = Math.max(safe, MIN_SCALE);
+  return { scale: settled, virtual: at(settled) };
 }
 
 /* ------------------------------------------------------------------ *

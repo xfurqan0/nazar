@@ -32,6 +32,7 @@ import {
   resizeEdge,
   resizePane,
   resizePaneCorner,
+  scaleToFit,
   splitLargest,
   swap,
   swapPanes,
@@ -1070,4 +1071,115 @@ test('the reader survives pure garbage', () => {
       assertInvariants(read.tree, 'garbage');
     });
   }
+});
+
+/* ------------------------------------------------------------------ *
+ * scaleToFit
+ * ------------------------------------------------------------------ */
+
+const asRect = (size: { readonly w: number; readonly h: number }): Rect => box(size.w, size.h);
+
+test('twelve terminals on 1080p are drawn at three quarters, and their rows can be resized again', () => {
+  const tree = evenGrid(names(12), HD, FLOOR);
+  assert.equal(fits(tree, HD, FLOOR), false, 'twelve do not fit 1080p at 8 × 17 px cells');
+  const { scale, virtual } = scaleToFit(tree, HD, FLOOR);
+  // Four columns need 4 × 640 = 2560 virtual pixels; 1920 / 2560 is the scale.
+  assert.equal(scale, 0.75);
+  assert.deepEqual(virtual, { w: 2560, h: 1440 });
+  assert.ok(fits(tree, asRect(virtual), FLOOR));
+  // On the screen every border was frozen; in the virtual box a row border moves.
+  assert.equal(resizeEdge(tree, HD, 't1', 'bottom', 50, FLOOR).applied, 0);
+  const rows = resizeEdge(tree, asRect(virtual), 't1', 'bottom', 50, FLOOR);
+  assert.equal(rows.applied, 50);
+  assert.ok(fits(rows.tree, asRect(virtual), FLOOR));
+  // The columns decided the scale, so at it they sit exactly on the floor and
+  // their borders still cannot move: the least enlargement leaves no room there.
+  assert.equal(resizeEdge(tree, asRect(virtual), 't1', 'right', 50, FLOOR).applied, 0);
+  assert.equal(resizeEdge(tree, asRect(virtual), 't1', 'right', -50, FLOOR).applied, 0);
+});
+
+test('a uniform scale keeps the even grid the same shape', () => {
+  for (let count = 1; count <= 12; count += 1) {
+    const tree = evenGrid(names(count), HD, FLOOR);
+    const { virtual } = scaleToFit(tree, HD, FLOOR);
+    assert.deepEqual(shape(evenGrid(names(count), asRect(virtual), FLOOR)), shape(tree), `${count} terminals`);
+  }
+});
+
+test('a tree that fits is drawn at exactly 1, in the screen box itself', () => {
+  assert.deepEqual(scaleToFit(evenGrid(names(4), HD, FLOOR), HD, FLOOR), { scale: 1, virtual: { w: 1920, h: 1080 } });
+  assert.deepEqual(scaleToFit(null, HD, FLOOR), { scale: 1, virtual: { w: 1920, h: 1080 } });
+  // Nothing is drawn in an empty box, so there is nothing to scale.
+  assert.deepEqual(scaleToFit(evenGrid(names(4), HD, FLOOR), { w: 0, h: 1080 }, FLOOR), {
+    scale: 1,
+    virtual: { w: 0, h: 1080 },
+  });
+});
+
+/** A tree as the grid page could hold one: re-tiled or split, then dragged about. */
+function randomTree(rand: Random): PaneNode | null {
+  const list = names(rand.int(0, 16));
+  let tree: PaneNode | null = rand.chance(0.4)
+    ? evenGrid(list, randomBox(rand), randomFloor(rand))
+    : list.reduce<PaneNode | null>((grown, id) => splitLargest(grown, id, randomBox(rand)), null);
+  for (let drags = rand.int(0, 6); drags > 0; drags -= 1) {
+    const present = ids(tree);
+    if (present.length < 2) break;
+    tree = resizeEdge(tree, HD, rand.pick(present), rand.pick(EDGES), rand.int(-300, 300), { w: 60, h: 60 }).tree;
+  }
+  return tree;
+}
+
+test('scaleToFit over random trees: one factor, a virtual box that fits, and none smaller that does', () => {
+  let scaled = 0;
+  for (let seed = 1; seed <= 600; seed += 1) {
+    withSeed(seed, () => {
+      const rand = random(seed * 104_729);
+      const tree = randomTree(rand);
+      const area = rand.chance(0.15)
+        ? box(rand.int(1, 60), rand.int(1, 60))
+        : box(rand.int(200, 3840), rand.int(150, 2160));
+      const floor = randomFloor(rand);
+      const { scale, virtual } = scaleToFit(tree, area, floor);
+
+      assert.ok(scale > 0 && scale <= 1, `scale ${scale}`);
+      assert.ok(Number.isInteger(virtual.w) && Number.isInteger(virtual.h), `virtual ${JSON.stringify(virtual)}`);
+      assert.deepEqual(
+        virtual,
+        { w: Math.ceil(area.w / scale - 1e-7), h: Math.ceil(area.h / scale - 1e-7) },
+        'the virtual box is the screen box over the scale, rounded up',
+      );
+      // Drawn at `scale`, it covers the screen and runs past it by under a pixel.
+      for (const [drawn, screen] of [
+        [virtual.w * scale, area.w],
+        [virtual.h * scale, area.h],
+      ] as const) {
+        assert.ok(drawn >= screen - 1e-6 && drawn < screen + 1, `drawn ${drawn} on a screen of ${screen}`);
+      }
+      assert.ok(fits(tree, asRect(virtual), floor), `the tree does not fit ${JSON.stringify(virtual)}`);
+      assert.equal(scale === 1, fits(tree, area, floor), 'scale is 1 exactly when the screen is enough');
+      if (scale === 1) return;
+      scaled += 1;
+
+      // Minimal: one or two pixels less on either axis, at the same aspect, is short.
+      const axes: readonly (readonly [number, number])[] = [
+        [area.w, virtual.w],
+        [area.h, virtual.h],
+      ];
+      for (const less of [1, 2]) {
+        for (const [screen, current] of axes) {
+          if (current - less < 1) continue;
+          const larger: number = screen / (current - less);
+          if (larger > 1) continue;
+          const smaller: Size = { w: Math.ceil(area.w / larger - 1e-7), h: Math.ceil(area.h / larger - 1e-7) };
+          assert.equal(
+            fits(tree, asRect(smaller), floor),
+            false,
+            `${JSON.stringify(smaller)} also fits, so ${JSON.stringify(virtual)} is not the least enlargement`,
+          );
+        }
+      }
+    });
+  }
+  assert.ok(scaled > 200, `only ${scaled} of the random trees needed scaling`);
 });
