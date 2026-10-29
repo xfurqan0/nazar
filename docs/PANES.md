@@ -70,11 +70,16 @@ management, the tray and the single-instance guard the shell already has, for no
   silently.
 - **The floor is 80 × 24.** Codex documents 80 × 24 as its TUI's minimum; Claude Code documents
   none, but there are reports of it rendering broken on narrow terminals and of a render loop
-  at a very small width. A drag stops when a neighbour reaches the floor. **Below the floor a
-  terminal is scaled, not reflowed**: its pseudo-terminal stays at 80 × 24 and the pane draws
-  it smaller, so twelve terminals still fit on one screen without breaking the agents inside
-  them. Double-clicking a title bar zooms one terminal to the whole grid and back. Both numbers
-  are measured with Claude Code and Codex before the work package lands.
+  at a very small width. **Below the floor a terminal is scaled, not reflowed**: its
+  pseudo-terminal stays at 80 × 24 and the pane draws it smaller, each pane on its own
+  (`paneScale` in `packages/panes/src/tree.ts`), so twelve terminals still fit on one screen
+  without breaking the agents inside them. **The floor stops no drag**: it only fixes the
+  pseudo-terminal's minimum. A drag stops at a much smaller visual minimum — a quarter of the
+  floor — so a pane stays visible and its title bar can still be grabbed. (A first version
+  scaled the whole tab as one and clamped drags at the floor; with twelve panes on 1080p it
+  left every column exactly on the floor and no column border free to move — N-WP23, §8.)
+  Double-clicking a title bar zooms one terminal to the whole grid and back. Both numbers are
+  measured with Claude Code and Codex before the work package lands.
 - **A resize reaches the pseudo-terminal once, when the drag ends.** During the drag the pane
   is scaled. On Windows there are reports of Claude Code repeating earlier output after a
   console resize, so every resize Nazar can avoid is one it does not cause.
