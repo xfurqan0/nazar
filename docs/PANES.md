@@ -127,8 +127,20 @@ management, the tray and the single-instance guard the shell already has, for no
 jump, it is built and accepted on Windows first. Every block below is cross-platform, so
 Linux — the maintainer's laptop — is a CI job and a renderer check, not a port.
 
-**Still open:** the module's name; the two floor numbers, measured; how the two pages share
-the window, measured in N-WP22.
+**Still open:** the module's name; the two floor numbers, measured; keyboard focus moving
+between the canvas's webview and the grid's, which N-WP22 could not measure without a person
+at the machine and N-WP26 accepts by hand.
+
+**Settled by N-WP22 (2026-10-29, PROJECT.md §8):** the two pages share the window as **two
+child webviews** (Tauri's `unstable` multiwebview), not as a local page that frames the canvas
+— framing is refused by the server's own `frame-ancestors 'none'`, partitions the canvas's
+`localStorage`, and leaves the framed canvas without Tauri's IPC everywhere but Windows. The
+terminal commands are granted by **webview label** (`webviews: ["panes"]`, local only), never
+by window: a window-scoped grant was measured reaching the app's own page loaded inside the
+canvas's webview. Every terminal goes into one kill-on-close job object; none of fourteen
+processes outlived the probe standing in for `nazar-desktop.exe` when it was killed. WebView2
+keeps **sixteen** WebGL contexts per page and drops the oldest, so the grid budgets fourteen
+and draws the rest with the DOM.
 
 ### Building blocks (surveyed 2026-10-27)
 
