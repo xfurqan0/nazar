@@ -8,7 +8,9 @@
 // 2. **They are staged where Tauri can see them.** `bundle.resources` in
 //    `tauri.conf.json` names `resources/server`, a path relative to the crate — and
 //    `tauri-build` checks that it exists while the crate *compiles*, so staging has to
-//    happen before `cargo` runs, not before the bundler runs.
+//    happen before `cargo` runs, not before the bundler runs. Since N-WP24 the same step
+//    copies xterm.js into `apps/desktop/shell/vendor/` for the panes page, and `build.rs`
+//    checks for that the same way (`vendorPanes` below).
 // 3. **The icons exist.** They are generated from `packages/ui/assets/nazar.svg` and
 //    committed, so this only regenerates them on request (`--icons`). Not by
 //    `cargo tauri icon` any more — see the header of `scripts/render-app-icons.mjs`: the
@@ -236,6 +238,57 @@ async function stage() {
   const size = (await bytes(path.join(staged, 'dist', 'nazar.mjs'))) / 1024;
   process.stdout.write(
     `desktop: staged the ${manifest.version} package layout (nazar.mjs ${size.toFixed(1)} KB + web/) into ${path.relative(root, staged)}\n`,
+  );
+
+  await vendorPanes();
+}
+
+/**
+ * xterm.js for the panes page (N-WP24), copied out of `node_modules` into the shell's own
+ * assets.
+ *
+ * **Copied, not committed**, for the reason `resources/server` is staged rather than
+ * committed: it is a build product of something the repository already pins —
+ * `@xterm/xterm` and `@xterm/addon-fit` are exact-version **dev** dependencies in the root
+ * manifest, locked in `package-lock.json` — and a half-megabyte minified file in the tree
+ * would be a second copy of a version nobody would remember to bump. `apps/desktop/shell/
+ * vendor/` is gitignored, `build.rs` refuses to compile without it, and every CI job that
+ * builds the shell runs this script first.
+ *
+ * **Never in the npm package.** Dev dependencies are not installed by anyone who installs
+ * `@xfurqan0/nazar`, the package's `files` list names `bin`, `dist` and the changelog and
+ * nothing under `apps/`, and `test/packaging.test.ts` fails if a shipped source names
+ * xterm. Plain copies rather than a bundle: the UMD builds set `globalThis.Terminal` and
+ * `globalThis.FitAddon`, and the page loads them as classic scripts, so there is nothing
+ * to bundle. The licences go with them, because the files are shipped inside the binary.
+ */
+async function vendorPanes() {
+  const vendor = path.join(crate, 'shell', 'vendor');
+  const files = [
+    ['@xterm/xterm/lib/xterm.js', 'xterm.js'],
+    ['@xterm/xterm/css/xterm.css', 'xterm.css'],
+    ['@xterm/xterm/LICENSE', 'xterm.LICENSE.txt'],
+    ['@xterm/addon-fit/lib/addon-fit.js', 'addon-fit.js'],
+    ['@xterm/addon-fit/LICENSE', 'addon-fit.LICENSE.txt'],
+  ];
+  await rm(vendor, { recursive: true, force: true });
+  await mkdir(vendor, { recursive: true });
+  for (const [from, to] of files) {
+    const source = path.join(root, 'node_modules', ...from.split('/'));
+    if (!(await exists(source))) {
+      throw new Error(`${from} is not installed. Run "npm ci" first.`);
+    }
+    await cp(source, path.join(vendor, to));
+  }
+  const versions = [];
+  for (const name of ['@xterm/xterm', '@xterm/addon-fit']) {
+    const own = JSON.parse(
+      await readFile(path.join(root, 'node_modules', ...name.split('/'), 'package.json'), 'utf8'),
+    );
+    versions.push(`${name} ${own.version}`);
+  }
+  process.stdout.write(
+    `desktop: copied ${versions.join(' and ')} into ${path.relative(root, vendor)}\n`,
   );
 }
 

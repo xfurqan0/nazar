@@ -30,6 +30,9 @@ target/
 # target/ so a long bundler build and a quick "cargo test" do not evict each other.
 target-alt/
 apps/desktop/resources/
+# N-WP24: xterm.js for the panes page, copied out of node_modules by
+# `node scripts/build-desktop.mjs --stage`, like resources/ above.
+apps/desktop/shell/vendor/
 apps/desktop/gen/
 # Written by tauri-build from the command list in apps/desktop/build.rs, on every
 # build, before anything reads them. Committing them would only create a way for

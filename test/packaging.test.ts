@@ -32,8 +32,13 @@ interface Manifest {
   readonly private?: boolean;
   readonly version?: string;
   readonly bin?: Readonly<Record<string, string>>;
+  readonly files?: readonly string[];
   readonly workspaces?: readonly string[];
   readonly dependencies?: Readonly<Record<string, string>>;
+  readonly devDependencies?: Readonly<Record<string, string>>;
+  readonly optionalDependencies?: Readonly<Record<string, string>>;
+  readonly peerDependencies?: Readonly<Record<string, string>>;
+  readonly bundleDependencies?: readonly string[] | boolean;
 }
 
 interface Lockfile {
@@ -91,14 +96,8 @@ test('the published package still has no runtime dependency', () => {
   assert.deepEqual(rootEntry?.dependencies ?? {}, {});
 });
 
-test('the panes module never reaches the published package', () => {
-  // N-WP23. `packages/panes` is the desktop shell's terminal grid, and `docs/PANES.md`
-  // promises the npm package does not change by a byte for it: browser mode ships no
-  // terminal code. Being a workspace is what lets it build and test with the rest, and
-  // it also puts it one `import` away from the bundle — so the import is what is checked.
-  const panes = read<Manifest>('packages', 'panes', 'package.json');
-  assert.equal(panes.private, true, '@nazar/panes must stay private');
-
+/** Every source that ends up in the published package, and the two scripts that build it. */
+function shippedSources(): string[] {
   const shipped = ['packages/core/src', 'packages/server/src', 'packages/ui/src', 'packages/ui/web', 'bin'];
   const files: string[] = ['scripts/build-package.mjs', 'packages/ui/build.mjs'];
   for (const dir of shipped) {
@@ -108,6 +107,18 @@ test('the panes module never reaches the published package', () => {
     }
   }
   assert.ok(files.length > 50, `only ${files.length} shipped sources were found to check`);
+  return files;
+}
+
+test('the panes module never reaches the published package', () => {
+  // N-WP23. `packages/panes` is the desktop shell's terminal grid, and `docs/PANES.md`
+  // promises the npm package does not change by a byte for it: browser mode ships no
+  // terminal code. Being a workspace is what lets it build and test with the rest, and
+  // it also puts it one `import` away from the bundle — so the import is what is checked.
+  const panes = read<Manifest>('packages', 'panes', 'package.json');
+  assert.equal(panes.private, true, '@nazar/panes must stay private');
+
+  const files = shippedSources();
   for (const file of files) {
     const text = readFileSync(path.join(root, ...file.split('/')), 'utf8');
     assert.ok(
@@ -120,5 +131,61 @@ test('the panes module never reaches the published package', () => {
     if (workspace === 'packages/panes') continue;
     const own = read<Manifest>(...workspace.split('/'), 'package.json');
     assert.equal(own.dependencies?.['@nazar/panes'], undefined, `${workspace} depends on @nazar/panes`);
+  }
+});
+
+test('xterm.js reaches the desktop shell and never the published package', () => {
+  // N-WP24. The panes page runs xterm.js, and `scripts/build-desktop.mjs` copies it out of
+  // `node_modules` into `apps/desktop/shell/vendor/`. Three things keep it out of the
+  // tarball, and each is asserted: it is a dev dependency, which nobody installing the
+  // package receives; the package's `files` list names nothing under `apps/`; and no
+  // source that is bundled into `dist/` names it.
+  const xterm = ['@xterm/xterm', '@xterm/addon-fit'];
+  for (const name of xterm) {
+    assert.match(
+      String(manifest.devDependencies?.[name]),
+      /^\d+\.\d+\.\d+$/u,
+      `${name} is a dev dependency pinned to one version`,
+    );
+  }
+
+  const everyManifest: [string, Manifest][] = [
+    ['package.json', manifest],
+    ...(manifest.workspaces ?? []).map(
+      (workspace): [string, Manifest] => [workspace, read<Manifest>(...workspace.split('/'), 'package.json')],
+    ),
+  ];
+  for (const [where, own] of everyManifest) {
+    for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies'] as const) {
+      for (const name of Object.keys(own[field] ?? {})) {
+        assert.ok(!name.startsWith('@xterm/'), `${where} lists ${name} under ${field}`);
+      }
+    }
+    const bundled = own.bundleDependencies;
+    assert.ok(
+      bundled === undefined || bundled === false || (Array.isArray(bundled) && bundled.length === 0),
+      `${where} bundles dependencies into its tarball`,
+    );
+  }
+
+  // The published layout, exactly. A wider `files` list — `apps`, say — would put the
+  // copied vendor folder, and the shell's pages, in the tarball.
+  assert.deepEqual(manifest.files, ['bin', 'dist', 'CHANGELOG.md']);
+
+  for (const file of shippedSources()) {
+    const text = readFileSync(path.join(root, ...file.split('/')), 'utf8');
+    assert.ok(!/xterm/iu.test(text), `${file} names xterm, which would put it in the npm package`);
+  }
+
+  // And the built package, when there is one: the check above is on the sources, this is
+  // on what `npm pack` would actually take.
+  for (const built of [['dist', 'nazar.mjs'], ['dist', 'web', 'bundle.js']]) {
+    let text: string;
+    try {
+      text = readFileSync(path.join(root, ...built), 'utf8');
+    } catch {
+      continue;
+    }
+    assert.ok(!/xterm/iu.test(text), `${built.join('/')} carries xterm`);
   }
 });
