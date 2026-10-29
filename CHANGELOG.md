@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **On Windows, the desktop app's canvas is now a webview inside the window
+  rather than the window's own.** It is groundwork for terminals beside the
+  canvas (`docs/PANES.md`), which a release build cannot turn on yet, and it
+  changes the window everyone gets: Tauri's `unstable` feature, which allows
+  more than one webview in a window, builds every webview as a child. A child
+  webview does not follow the window, is not handed the keyboard when the
+  window is focused, and is not told when the window moves; the shell now does
+  each of those itself, so the canvas should behave exactly as it did. Tauri is
+  held to its 2.11 releases while the feature is on. Linux and macOS are
+  unchanged.
+
+### Security
+
+- **The desktop app on Windows loads libraries by name only from its own
+  folder and System32.** It calls `SetDefaultDllDirectories` before anything
+  else, so a DLL dropped in the folder Nazar was started from, or in any folder
+  on `PATH`, is never loaded into it. The terminal library the panes module uses
+  asks for `conpty.dll` by bare name, and Windows has none in System32, so
+  without this the first one found in the current folder or on `PATH` would
+  have run with every terminal's input and output passing through it.
+
 ### Fixed
 
 - **The desktop app's commands no longer trip the canvas's security policy.**
