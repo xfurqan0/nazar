@@ -1,0 +1,37 @@
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: #1b1d24;
+  color: #d8dbe2;
+  font: 13px/1.4 system-ui, sans-serif;
+}
+h1 {
+  font-size: 14px;
+  margin: 12px;
+}
+p,
+pre {
+  margin: 12px;
+  color: #8a909c;
+  font-size: 11px;
+  white-space: pre-wrap;
+}
+input {
+  margin: 0 12px;
+  width: 260px;
+  padding: 6px 8px;
+  background: #0d0e12;
+  color: #d8dbe2;
+  border: 1px solid #2a2e37;
+  font: 14px Consolas, monospace;
+}
+input:focus {
+  outline: 2px solid #e0a43a;
+}
+iframe {
+  width: 320px;
+  height: 120px;
+  margin: 12px;
+  border: 1px dashed #2a2e37;
+}

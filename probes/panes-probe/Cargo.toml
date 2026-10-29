@@ -1,0 +1,50 @@
+# N-WP22's probe: the measurements that decide how the panes module is built.
+#
+# **Not part of the product, and not part of the root workspace.** The `[workspace]` table
+# below makes this crate the root of a workspace of its own, so `cargo build -p
+# nazar-desktop`, `cargo test --workspace` and the release bundle at the repository root
+# never see it, and its dependencies — `portable-pty` and tauri's `unstable` feature — do
+# not reach the product's `Cargo.lock`. Its own lock started as a copy of the root one, so
+# every crate the two share is the version the product ships.
+#
+# It has its own Tauri identifier (`io.github.xfurqan0.nazar.panes-probe`) and no
+# single-instance plugin, so it can run beside an installed Nazar without either one
+# noticing the other. `README.md` says how to run each probe.
+[workspace]
+
+[package]
+name = "panes-probe"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+publish = false
+description = "N-WP22: measures how the panes module of Nazar should be built. Not shipped."
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# `unstable` is what exposes `Window::add_child`, the multiwebview API probe A measures.
+tauri = { version = "2", features = ["unstable"] }
+portable-pty = "0.9"
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+# Measurements want an optimised build, not a small one; and a probe rebuilt many times
+# wants a fast link more than the product's `lto`.
+[profile.release]
+opt-level = 2
+debug = false

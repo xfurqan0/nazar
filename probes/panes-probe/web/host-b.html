@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>host (local page framing the canvas)</title>
+    <link rel="stylesheet" href="probe.css" />
+  </head>
+  <body class="host split">
+    <section id="grid">
+      <h1>host: the app's own page, with the grid's place</h1>
+      <input id="host-input" placeholder="host input" autocomplete="off" spellcheck="false" />
+      <pre id="log"></pre>
+    </section>
+    <section id="side"><iframe id="canvas-frame" title="canvas"></iframe></section>
+    <iframe id="none-frame" class="tiny" title="frame-ancestors none"></iframe>
+    <script type="module" src="host-b.js"></script>
+  </body>
+</html>

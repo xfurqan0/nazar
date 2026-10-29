@@ -1,0 +1,90 @@
+:root {
+  color-scheme: dark;
+  --bg: #15171c;
+  --fg: #d8dbe2;
+  --muted: #8a909c;
+  --line: #2a2e37;
+}
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--fg);
+  font: 13px/1.4 system-ui, sans-serif;
+}
+h1 {
+  font-size: 14px;
+  margin: 12px;
+}
+input {
+  margin: 0 12px;
+  width: 260px;
+  padding: 6px 8px;
+  background: #0d0e12;
+  color: var(--fg);
+  border: 1px solid var(--line);
+  font: 14px Consolas, monospace;
+}
+input:focus {
+  outline: 2px solid #5b8def;
+}
+pre {
+  margin: 12px;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: pre-wrap;
+}
+
+/* B: one page, the grid and the framed canvas side by side or the grid alone. */
+body.host {
+  display: flex;
+}
+body.host #grid {
+  flex: 1 1 50%;
+  min-width: 0;
+  border-right: 1px solid var(--line);
+}
+body.host #side {
+  flex: 1 1 50%;
+  min-width: 0;
+  display: flex;
+}
+body.host #side iframe {
+  flex: 1;
+  border: 0;
+}
+body.host.grid-only #side {
+  display: none;
+}
+iframe.tiny {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 160px;
+  height: 60px;
+  border: 1px dashed var(--line);
+}
+
+/* Q2 and Q3. */
+#status {
+  margin: 6px 12px;
+  color: var(--muted);
+}
+#term {
+  margin: 0 12px;
+}
+#grid.cells {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 4px;
+  padding: 4px;
+}
+.cell {
+  height: 150px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+}

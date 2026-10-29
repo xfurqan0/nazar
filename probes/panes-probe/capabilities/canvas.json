@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "canvas",
+  "description": "The canvas stand-in, served over the loopback address: the same remote pattern as apps/desktop/capabilities/canvas.json. `canvas_ping` stands in for the canvas's own commands (shell_info, jump_to_session, ...). It never names a terminal command. `host` is listed so that probe B can measure what the canvas reaches when it is framed instead of given a webview of its own.",
+  "webviews": ["canvas", "host"],
+  "remote": {
+    "urls": ["http://127.0.0.1:*", "http://localhost:*"]
+  },
+  "permissions": ["core:default", "allow-report", "allow-canvas-ping"]
+}

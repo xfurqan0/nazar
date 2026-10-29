@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "window-scoped",
+  "description": "THE ANTI-PATTERN, ON PURPOSE. A local capability scoped by WINDOW, granting `privileged_window_scoped`. Probe A navigates and frames the app's own origin inside the canvas webview and records whether this command is reachable from there: a window-scoped grant reaches every webview of the window, the canvas's included, once that webview shows a local page. `report` is here so that such a page can say what it found.",
+  "windows": ["probe-a"],
+  "permissions": ["allow-report", "allow-privileged-window-scoped"]
+}
