@@ -384,7 +384,7 @@ node scripts/build-desktop.mjs            # stage + the release installer
 node scripts/check-licenses.mjs           # every Rust and npm dependency against the permissive allowlist
 ```
 
-Staging has to happen before `cargo` runs, not merely before the bundler: `bundle.resources` names `resources/server`, and `tauri-build` checks that the path exists while the crate compiles.
+Staging has to happen before `cargo` runs, not merely before the bundler: `bundle.resources` names `resources/server`, and `tauri-build` checks that the path exists while the crate compiles. The same step copies xterm.js from `node_modules` into `apps/desktop/shell/vendor/` for the panes page, which `build.rs` checks for too.
 
 `target/debug/nazar-desktop.exe --jump <pid>` runs the jump ladder against one process id, prints what it found as JSON and exits — no window, no tray, no server. It is how the ladder is checked against a real machine. Use the **debug** build: the release binary is a GUI-subsystem executable with no console to print to.
 

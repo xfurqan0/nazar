@@ -41,7 +41,10 @@ node scripts/check-licenses.mjs           # permissive licences only, Rust and n
 ```
 
 Stage before you build: `bundle.resources` names `resources/server`, and
-`tauri-build` checks that the path exists while the crate compiles.
+`tauri-build` checks that the path exists while the crate compiles. The same
+step copies xterm.js out of `node_modules` into `apps/desktop/shell/vendor/`
+for the panes page (`docs/PANES.md`), which `build.rs` checks for the same way —
+so `npm ci` comes first. Neither folder is in the repository.
 
 **You do not need any of this to work on Nazar.** The canvas, the readers and
 the server are the whole product; the shell is a window around them. If a change

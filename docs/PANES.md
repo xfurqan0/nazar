@@ -122,6 +122,9 @@ management, the tray and the single-instance guard the shell already has, for no
   Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`; the acceptance test is killing `nazar.exe`
   from Task Manager and finding no `claude` or `codex` left. Linux and macOS use their own
   equivalent.
+- Until N-WP28 decides what a restart brings back, a terminal lives exactly as long as the
+  page that opened it: reloading the grid ends its terminals, because their output channels
+  belonged to the page that went (N-WP24).
 
 **6. Platforms: Windows first, on blocks that are not Windows-only.** Like the shell and the
 jump, it is built and accepted on Windows first. Every block below is cross-platform, so
@@ -141,6 +144,19 @@ canvas's webview. Every terminal goes into one kill-on-close job object; none of
 processes outlived the probe standing in for `nazar-desktop.exe` when it was killed. WebView2
 keeps **sixteen** WebGL contexts per page and drops the oldest, so the grid budgets fourteen
 and draws the rest with the DOM.
+
+**Settled by N-WP24 (2026-10-29, PROJECT.md §8):** the terminals exist on Windows, behind a
+debug build's `--panes` until N-WP26's switch. **Two child webviews on Windows only**: the
+`unstable` feature turns even the canvas's own window into a child webview, so it is enabled
+for Windows alone and Linux and macOS keep the window they had until N-WP29 measures it. Each
+terminal is in **two** job objects — the one every terminal shares, which is the crash
+guarantee, and one of its own nested inside it, which is what closing a pane terminates,
+orphans included. The race before the assignment is bounded by a sweep, not closed; the sweep
+only confines descendants younger than the shell, because pid reuse is real. A terminal's
+channel ends with `{"exit": <code>}`. The process restricts its DLL search before anything
+loads, so portable-pty's bare `conpty.dll` is never taken from the current folder or `PATH`.
+And the application's own pages cannot be framed (`frame-ancestors 'none'`): a page framed
+inside the panes webview would be granted the terminal commands.
 
 ### Building blocks (surveyed 2026-10-27)
 

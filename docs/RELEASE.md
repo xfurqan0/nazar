@@ -249,7 +249,9 @@ The staging step comes first because `bundle.resources` names `resources/server`
 and `tauri-build` checks that the path exists while the crate *compiles* —
 `apps/desktop/resources/` is not in the repository, so on a fresh clone every
 `cargo` command below fails with `resource path 'resources\server' doesn't
-exist` until the package has been built and staged.
+exist` until the package has been built and staged. The same step copies
+xterm.js from `node_modules` into `apps/desktop/shell/vendor/` for the panes
+page, and `build.rs` refuses to compile without it.
 
 ```powershell
 node scripts/build-desktop.mjs --stage   # the resources the crate compiles against
