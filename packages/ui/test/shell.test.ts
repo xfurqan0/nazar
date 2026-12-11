@@ -36,6 +36,8 @@ const lang = readFileSync(path.join(webDir, 'lang.ts'), 'utf8');
 const mainRs = readFileSync(path.join(desktopDir, 'src', 'main.rs'), 'utf8');
 // N-WP26: the terminals module's three canvas commands live beside the state they change.
 const switchesRs = readFileSync(path.join(desktopDir, 'src', 'switches.rs'), 'utf8');
+// N-WP27: the link's two canvas commands live beside the links.
+const linksRs = readFileSync(path.join(desktopDir, 'src', 'links.rs'), 'utf8');
 const buildRs = readFileSync(path.join(desktopDir, 'build.rs'), 'utf8');
 const capability = readFileSync(path.join(desktopDir, 'capabilities', 'canvas.json'), 'utf8');
 const localCapability = readFileSync(path.join(desktopDir, 'capabilities', 'default.json'), 'utf8');
@@ -60,7 +62,11 @@ test('the canvas invokes only commands the shell actually registers', () => {
       `the canvas invokes "${command}" and apps/desktop/src/main.rs does not register it`,
     );
     // A command in another module is registered by its path, `switches::get_panes`.
-    const source = handler.includes(`switches::${command}`) ? switchesRs : mainRs;
+    const source = handler.includes(`switches::${command}`)
+      ? switchesRs
+      : handler.includes(`links::${command}`)
+        ? linksRs
+        : mainRs;
     assert.match(
       source,
       new RegExp(`#\\[tauri::command\\][\\s\\S]{0,200}fn ${command}\\b`),

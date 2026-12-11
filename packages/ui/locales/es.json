@@ -117,6 +117,7 @@
   "hint.recordingFailed": "el shell de escritorio no pudo cambiar el modo de grabación",
   "hint.panesFailed": "la aplicación de escritorio no pudo cambiar el ajuste de los terminales",
   "hint.panesTerminalsOpen": "cierra primero los terminales abiertos: desactivarlos los terminaría",
+  "hint.shownInPane": "se muestra en el panel de terminal donde se ejecuta",
   "hint.remotesFailed": "no se pudieron cambiar los equipos remotos",
   "hint.shellSilent": "el shell de escritorio no respondió",
   "hint.soundNeedsAClick": "Los sonidos suenan tras tu primer clic",

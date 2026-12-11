@@ -67,6 +67,7 @@ import {
 } from '../src/layout.ts';
 import type { NamesState } from '../src/names.ts';
 import { nameOf, pruneNames, readNames, withName, writeNames } from '../src/names.ts';
+import { shellSessions } from '../src/pane-link.ts';
 import type { NotesState } from '../src/notes.ts';
 import {
   addNote,
@@ -841,6 +842,26 @@ function start(): void {
     const session = drawn().sessions.find((one) => one.id === sessionId);
     if (session === undefined) return;
     /*
+     * N-WP27: *show this pane*. A session running in one of the shell's own terminal panes
+     * is shown there — the grid made visible, the pane's tab brought forward, the keyboard
+     * put in it — instead of raising some other window. The shell decides whether it is
+     * linked, from the process tree or, for Codex, the folder and the start time; anything
+     * it cannot tell, and every session from another machine, takes the jump below exactly
+     * as before.
+     */
+    if (shell !== undefined && panesOn && session.host === undefined) {
+      void shell.showInPanes(session.id).then((shown) => {
+        if (shown?.linked === true) showHint(t('hint.shownInPane'));
+        else jumpOutside(session);
+      });
+      return;
+    }
+    jumpOutside(session);
+  };
+
+  /** The jump as it was before N-WP27: raise the terminal window the session runs in. */
+  const jumpOutside = (session: SessionView): void => {
+    /*
      * A card with no process behind it cannot be jumped to.
      *
      * Three kinds of card arrive that way: a Codex thread, whose rollout names
@@ -979,13 +1000,27 @@ function start(): void {
    */
   let tellShellTabs = (): void => {};
 
+  /*
+   * N-WP27: tell the desktop shell the live, local sessions and what their cards are called,
+   * so a terminal pane a session runs in can wear its card's name and state, and so the jump
+   * can show that pane. Sent only while the terminals module is on and only when the list
+   * changed (`src/pane-link.ts`); a no-op in a browser and everywhere the module is off.
+   * Filled in by the desktop block below, like `tellShellTabs`.
+   */
+  let tellShellSessions = (): void => {};
+  /** Whether the terminals module is on, as the shell last said. */
+  let panesOn = false;
+
   const saveLayout = (): void => writeLayout(storage, layout);
   const saveTabs = (): void => {
     writeTabs(storage, tabs);
     tellShellTabs();
   };
   const saveNotes = (): void => writeNotes(storage, notes);
-  const saveNames = (): void => writeNames(storage, names);
+  const saveNames = (): void => {
+    writeNames(storage, names);
+    tellShellSessions();
+  };
 
   /* ---- theme, palette and chrome ---------------------------------- */
 
@@ -1362,6 +1397,13 @@ function start(): void {
       let panes: PanesState | undefined;
       const paintPanes = (state: PanesState | undefined): void => {
         panes = state;
+        // N-WP27: the sessions go to the shell only while the module is on; turned on, it
+        // is told at once.
+        const on = state !== undefined && state.supported && state.enabled;
+        if (on !== panesOn) {
+          panesOn = on;
+          tellShellSessions();
+        }
         const shown = state !== undefined && state.supported;
         panesGroup.hidden = !shown;
         panesView.hidden = !shown || !state.enabled;
@@ -1424,6 +1466,23 @@ function start(): void {
         void host.setTabs(tabs.active, list);
       };
       tellShellTabs();
+
+      // N-WP27: the sessions, from the live state and never a history tree's, whenever
+      // what the panes need of them changed. Called from the stream, a rename and the
+      // one-second tick; first called once `get_panes` has answered, so never before the
+      // live state below exists.
+      let toldSessions = '';
+      tellShellSessions = (): void => {
+        if (!panesOn || demo) {
+          toldSessions = '';
+          return;
+        }
+        const list = shellSessions(state.sessions, names.names, Date.now());
+        const said = JSON.stringify(list);
+        if (said === toldSessions) return;
+        toldSessions = said;
+        void host.setSessions(list);
+      };
     }
   }
 
@@ -3485,6 +3544,9 @@ function start(): void {
       lastStateAt = Date.now();
       setConnection('live');
       schedule();
+      // N-WP27: here rather than in a frame, because a canvas hidden behind the grid draws
+      // no frames and the panes still want to know.
+      tellShellSessions();
       // One sweep, once, and only to decide what to forget. It opens no
       // transcript: the scanner answers this from `readdir` and `stat` alone.
       // N-WP20: ids rather than a page of the listing, and a failure prunes
@@ -3548,6 +3610,9 @@ function start(): void {
   window.setInterval(() => {
     schedule();
     if (connection === 'lost') setConnection('lost');
+    // N-WP27: a state word moves with the clock too (a write ages out of "working"); the
+    // list is sent only if it changed.
+    tellShellSessions();
   }, 1000);
 }
 

@@ -117,6 +117,7 @@
   "hint.recordingFailed": "the desktop shell could not change the recording mode",
   "hint.panesFailed": "the desktop shell could not change the terminals setting",
   "hint.panesTerminalsOpen": "close the open terminals first: turning terminals off would end them",
+  "hint.shownInPane": "shown in the terminal pane it runs in",
   "hint.remotesFailed": "the remote hosts could not be changed",
   "hint.shellSilent": "the desktop shell did not answer",
   "hint.soundNeedsAClick": "Sounds play after your first click",

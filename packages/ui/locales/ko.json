@@ -117,6 +117,7 @@
   "hint.recordingFailed": "데스크톱 셸이 녹화 모드를 바꾸지 못했습니다",
   "hint.panesFailed": "데스크톱 셸이 터미널 설정을 바꾸지 못했습니다",
   "hint.panesTerminalsOpen": "먼저 열린 터미널을 닫으세요. 터미널을 끄면 그 안의 작업이 끝납니다",
+  "hint.shownInPane": "실행 중인 터미널 패널에 표시했습니다",
   "hint.remotesFailed": "원격 머신을 변경하지 못했습니다",
   "hint.shellSilent": "데스크톱 셸이 응답하지 않았습니다",
   "hint.soundNeedsAClick": "첫 클릭 이후에 소리가 재생됩니다",

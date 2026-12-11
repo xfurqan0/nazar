@@ -117,6 +117,7 @@
   "hint.recordingFailed": "桌面外壳无法更改录制模式",
   "hint.panesFailed": "桌面外壳无法更改终端设置",
   "hint.panesTerminalsOpen": "请先关闭已打开的终端：关闭终端功能会结束它们",
+  "hint.shownInPane": "已在它运行的终端窗格中显示",
   "hint.remotesFailed": "无法更改远程主机",
   "hint.shellSilent": "桌面外壳没有响应",
   "hint.soundNeedsAClick": "首次点击后才会播放声音",

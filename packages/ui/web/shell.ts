@@ -18,6 +18,15 @@
  * that file is where the reasoning about *why* a remote origin gets IPC at all lives.
  */
 import { t } from '../src/i18n.ts';
+import type { ShellSession } from '../src/pane-link.ts';
+
+/** What *show this pane* did. Mirrors `Shown` in `apps/desktop/src/links.rs`. */
+export interface PaneShown {
+  /** Whether the session runs in a pane, which is now shown. */
+  readonly linked: boolean;
+  /** Whether the window went from the canvas alone to the split view to show it. */
+  readonly viewChanged: boolean;
+}
 
 /** What the shell reports about itself. Mirrors `ShellInfo` in `main.rs`. */
 export interface ShellInfo {
@@ -236,6 +245,25 @@ export class Shell {
    */
   setTabs(active: string, tabs: readonly ShellTab[]): Promise<void> {
     return this.call<undefined>('set_tabs', { active, tabs: tabs.map((tab) => ({ ...tab })) }).then(() => {});
+  }
+
+  /**
+   * N-WP27: tell the shell the live, local sessions this canvas draws, so it can link each
+   * to the terminal pane it runs in and draw the card's name and state on that pane. The
+   * list is `shellSessions`'s (`src/pane-link.ts`): metadata the page already has, the card
+   * names included, and the shell keeps it in memory only.
+   */
+  setSessions(sessions: readonly ShellSession[]): Promise<void> {
+    return this.call<undefined>('set_sessions', { sessions: sessions.map((one) => ({ ...one })) }).then(() => {});
+  }
+
+  /**
+   * N-WP27: the jump for a session linked to a terminal pane — the shell shows the grid,
+   * brings the pane's tab forward and puts the keyboard in it. `linked: false`, or no
+   * answer, means the old jump is the one to run.
+   */
+  showInPanes(sessionId: string): Promise<PaneShown | undefined> {
+    return this.call<PaneShown>('show_in_panes', { session: sessionId });
   }
 
   /** Call `handler` whenever the shell says the terminals module changed. */

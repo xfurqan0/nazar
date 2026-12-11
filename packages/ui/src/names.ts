@@ -8,11 +8,17 @@
  *
  * Three properties, and each of them is a deliberate limit:
  *
- * - **Names never leave the browser.** They are not sent to the server, not
- *   written to disk, and not pushed into Claude Code. Nazar reads the machine;
- *   it does not write to it. Renaming the *terminal* is a thing the user can do
- *   themselves — `/rename` in that session — and the card menu says so, so the
- *   two titles can converge without Nazar reaching into anybody's session.
+ * - **Names never leave this machine.** They are not sent to the server, not
+ *   written to disk by Nazar, and not pushed into Claude Code. Nazar reads the
+ *   machine; it does not write to it. Renaming the *terminal* is a thing the user
+ *   can do themselves — `/rename` in that session — and the card menu says so,
+ *   so the two titles can converge without Nazar reaching into anybody's session.
+ *   **One exception, since N-WP27:** inside the desktop shell, with its terminals
+ *   module on, the names of the live, local cards are handed to the shell on the
+ *   same machine (`set_sessions`, `src/pane-link.ts`), so the terminal pane a
+ *   session runs in can wear its card's name. The shell holds them in memory
+ *   only — never in `desktop.json`, never on its console — and forgets them when
+ *   the module goes off. In a browser, and with the module off, they go nowhere.
  * - **A name is not an identity.** The jump matcher still matches terminal
  *   titles, because that is what the operating system has; a label typed here
  *   would match nothing.

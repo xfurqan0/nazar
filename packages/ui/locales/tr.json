@@ -117,6 +117,7 @@
   "hint.recordingFailed": "masaüstü kabuğu kayıt modunu değiştiremedi",
   "hint.panesFailed": "masaüstü kabuğu terminal ayarını değiştiremedi",
   "hint.panesTerminalsOpen": "önce açık terminalleri kapatın: terminalleri kapatmak onları sonlandırır",
+  "hint.shownInPane": "çalıştığı terminal panelinde gösterildi",
   "hint.remotesFailed": "uzak makineler değiştirilemedi",
   "hint.shellSilent": "masaüstü kabuğu yanıt vermedi",
   "hint.soundNeedsAClick": "Sesler ilk tıklamandan sonra çalar",
