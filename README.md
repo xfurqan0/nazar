@@ -194,30 +194,17 @@ asserts that every task on the demo canvas came out of a hand-written list — a
 screenshot is what ends up in a README, and it must never be a picture of somebody's real
 work.
 
-### Six UI languages
+### English only
 
-**English, Türkçe, 中文, 한국어, Русский, Español.** Every word the canvas draws comes from
-`packages/ui/locales/<lang>.json` — the sidebar and the settings panel, the cards and their
-menus, the tab bar, the history view, the usage panel, the empty states, and every tooltip
-and `aria-label` — and the desktop shell's tray menu reads the very same files, so the two
-halves cannot end up in different languages.
+Nazar is in English. Every word the canvas draws comes from one file,
+`packages/ui/strings.json` — the sidebar and the settings panel, the cards and their menus,
+the tab bar, the history view, the usage panel, the empty states, and every tooltip and
+`aria-label` — and the desktop shell's tray menu reads the very same file. Earlier versions
+offered five more languages; a language one of them stored in your browser is ignored.
 
-The picker is in **Settings → Language** and lists the six languages and nothing else. Until
-you pick one, Nazar takes the first of your browser's preferred languages it can paint itself
-in, and falls back to English rather than to a page of message keys — so the machine's
-language is the default without being an entry in the list. **Changing it does not reload the
-page** — the catalogues are already there, and the canvas simply writes every string again.
-Your choice is kept in this browser under `nazar.locale.v1`; while nothing is stored, the
-picker simply shows the language that was resolved for you.
-
-English and Turkish were written by hand; the other four were machine-translated first and no
-native speaker has reviewed them yet. **Corrections are welcome as pull requests** — see
-[`packages/ui/locales/README.md`](packages/ui/locales/README.md) for the rules a locale file
-has to keep, what is deliberately left untranslated, and how to fix a string.
-
-Numbers are not translated: durations, token counts, byte sizes and timestamps are formatted
-one way everywhere, because a monitoring canvas is read next to other tools that print the
-same numbers.
+Numbers are formatted one way everywhere — durations, token counts, byte sizes and
+timestamps — because a monitoring canvas is read next to other tools that print the same
+numbers.
 
 ### Themes and colours
 
@@ -225,7 +212,7 @@ Four themes, in the settings panel under **Appearance**: **Nazar** (the bead on 
 
 Under **Appearance → Colours** you can override the five activity colours — working, idle, done, waiting, unknown — with any colour you like. The number next to each picker is its contrast against a card; below 3:1 a frame gets hard to see. It is a hint and never a refusal: it is your screen and your eyes, and the contrast gate stays on the palettes Nazar ships. **reset** puts one colour back; **reset to theme** puts all five back, and both *remove* the override rather than freezing today's theme colour in place, so the next theme change moves them again.
 
-**Where it is kept:** in your browser's `localStorage`, under `nazar.layout.v1` (positions, card widths and heights, folded trees, cleared subagents, sidebar), `nazar.tabs.v1` (tabs, projects, which tab each session is on, which tab is active, and whether auto-create is on), `nazar.names.v1` (the names you gave cards), `nazar.notes.v1` (your notes), `nazar.colours.v1` (your frame colours), `nazar.usage.v1` (whether the usage panel is open), `nazar.locale.v1` (the language you chose, absent while you follow the machine), and two unversioned ones, `nazar.theme` (light, dark or system) and `nazar.palette` (which of the four themes) — on `http://127.0.0.1:<port>`, which is as local as the rest of the tool. Nazar writes nothing to disk, so there is nowhere else it could go; clearing your site data resets all of it and loses nothing else. Entries for sessions that are neither running nor still in history are dropped when the page loads.
+**Where it is kept:** in your browser's `localStorage`, under `nazar.layout.v1` (positions, card widths and heights, folded trees, cleared subagents, sidebar), `nazar.tabs.v1` (tabs, projects, which tab each session is on, which tab is active, and whether auto-create is on), `nazar.names.v1` (the names you gave cards), `nazar.notes.v1` (your notes), `nazar.colours.v1` (your frame colours), `nazar.usage.v1` (whether the usage panel is open), and two unversioned ones, `nazar.theme` (light, dark or system) and `nazar.palette` (which of the four themes) — on `http://127.0.0.1:<port>`, which is as local as the rest of the tool. Nazar writes nothing to disk, so there is nowhere else it could go; clearing your site data resets all of it and loses nothing else. Entries for sessions that are neither running nor still in history are dropped when the page loads.
 
 ## Usage limits, cost and context
 

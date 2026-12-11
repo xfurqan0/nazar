@@ -54,9 +54,8 @@ pinned to get there, all of them in the driver, none of them in the page:
   history panel's absolute stamps do not move (relative ages were already
   stable, because the demo measures them against its own `generatedAt`);
 - **the timezone**, pinned to UTC, because `formatStamp` uses local getters;
-- **the language**, pinned with `?lang=en` unless a scenario asks for another —
-  without it the pictures come out in the language of the desktop that took
-  them, which the first run of this script demonstrated in Turkish;
+- **the locale** — ICU's is pinned to `en-US`, so nothing ICU formats is a picture of
+  the desktop that took it (the page itself is English only);
 - **motion** — every running animation is paused at its first keyframe, and
   transition durations and the caret are zeroed, before anything is captured.
 
@@ -206,18 +205,13 @@ already reframed.
 
 ![The settings panel filling the drawer's place, with a back arrow beside the word Settings: an Appearance group with a system, light and dark segment and the four theme buttons, a Colours group with a swatch, a contrast reading and a reset link for each of the five activity colours, and a Behaviour group with switches for auto-create tabs, show task text and demo data](n-wp12-settings-dark.png)
 
-`n-wp12-settings-dark.png` — Appearance, Behaviour, Language, Usage, About, in
-the drawer's own place.
+`n-wp12-settings-dark.png` — Appearance, Behaviour, Usage, About, in the drawer's
+own place.
 
 ![The settings panel scrolled to its Sound group: a switch on for sound when a session ends, one off for sound when a session waits for permission, quiet hours switched on, and under it the two time fields it reveals, from 22:00 to 07:00, then a test the sound button and the line explaining the tick](n-wp16-sound-setting-dark.png)
 
 `n-wp16-sound-setting-dark.png` — an ending, a permission prompt, and quiet
 hours.
-
-![The whole canvas drawn in Turkish — Seni bekliyor in the top bar, the waiting banner, çalışıyor and bitti on the cards — with the settings panel open beside it and scrolled to Dil, where the six languages are listed and Türkçe is the one chosen](n-wp13-language-tr-dark.png)
-
-`n-wp13-language-tr-dark.png` — the canvas in Turkish, with the six-language
-picker.
 
 ### Task text
 

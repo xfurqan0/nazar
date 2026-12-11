@@ -74,6 +74,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   held to its 2.11 releases while the feature is on. Linux and macOS are
   unchanged.
 
+### Removed
+
+- **Every language but English.** Nazar is in English only: the Türkçe, 中文,
+  한국어, Русский and Español translations, the picker under *Settings ·
+  Language*, the guess from the browser's languages and the `?lang=` address
+  switch are gone, from the canvas, the desktop app's tray menu and the
+  terminals' question alike. Every word is now in one file,
+  `packages/ui/strings.json`, which the canvas and the desktop app both read.
+  A language an earlier version kept in your browser (`nazar.locale.v1`) is
+  ignored. Numbers, durations and dates were already formatted one way
+  everywhere and are unchanged.
+
 ### Security
 
 - **The desktop app's canvas webview shows the canvas this app serves and
