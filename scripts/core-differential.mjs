@@ -733,6 +733,880 @@ const OPS = {
 const laneAOps = laneA({ int, pick, chance, maybe, run, anyText, around, number, count, anyStamp, STAMP_SUPPORTED, core, snapshot });
 Object.assign(OPS, laneAOps.ops);
 process.on('exit', () => laneAOps.cleanup());
+/* ------------------------------------------------------------------ *
+ * Lane B: the other sources (codex_rollout, statusline_captures, limits_file, quota,
+ * project_settings). Pure ops join the batch as `b-…`; readers driven across passes run
+ * in a second, live oracle (`--lane-b-live`) before the batch. `--real` instead compares
+ * the two over this machine's own stores, printing hashes and counts only.
+ * ------------------------------------------------------------------ */
+
+const laneB = await (async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const crypto = await import('node:crypto');
+  const { spawn } = await import('node:child_process');
+
+  /** Object keys sorted, `undefined` dropped: the oracle writes the same form. */
+  const canon = (value) => {
+    if (Array.isArray(value)) return value.map(canon);
+    if (value instanceof Map) return canon([...value.entries()]);
+    if (value !== null && typeof value === 'object') {
+      const out = {};
+      for (const key of Object.keys(value).sort()) {
+        if (value[key] !== undefined) out[key] = canon(value[key]);
+      }
+      return out;
+    }
+    return value;
+  };
+  const wireText = (value) => JSON.stringify(wellFormed(value, { changed: false }));
+
+  /* ---- generators ---- */
+
+  // Thread ids avoid `i` and `I`: `localeCompare` on a Turkish machine sorts `I` as dotless
+  // `ı`, and the port's fixed collation is the English one (`codex_rollout::collate`).
+  const ID_ALPHABET = '0123456789abcdefghjklmnopqrstuvwxyzABCDEFGHJKLMNOPQRSTUVWXYZ-_';
+  const uuid = () =>
+    [8, 4, 4, 4, 12].map((n) => run(n, chance(0.85) ? '0123456789abcdef' : '0123456789abcdefABCDEF')).join('-');
+  const threadId = () => pick([uuid, uuid, uuid, () => run(int(1, 40), ID_ALPHABET)])();
+  const anything = () =>
+    pick([() => null, () => int(-5, 5), () => true, () => [], () => ({}), () => anyText(), number])();
+  const wrong = (make, p = 0.1) => (chance(p) ? anything() : make());
+  /** Drops each undefined or, sometimes, present key, so fields go missing. The keys that
+   * decide what a record is (`type`, `role`, the versions, `configured`, `state`) go
+   * missing far less often, or almost nothing would be read. */
+  const RARELY_DROPPED = new Set(['type', 'role', 'schemaVersion', 'sessionId', 'configured', 'state', 'statusLine', 'payload']);
+  const fields = (record, drop = 0.15) => {
+    const out = {};
+    for (const [key, value] of Object.entries(record)) {
+      if (value === undefined || chance(RARELY_DROPPED.has(key) ? 0.02 : drop)) continue;
+      out[key] = value;
+    }
+    return out;
+  };
+  const VERSIONS = [1, 1, 1, 1, 1, 1, 1, 1, 1.0, 2, 0, '1', 1.5, null];
+  /** A time stamp inside the boundary `date.rs` documents, or one V8 cannot read either. */
+  const safeStamp = (cut) => {
+    for (;;) {
+      const value = stampValue();
+      if (typeof value !== 'string' || value.length === 0) return value;
+      const subject = cut ? value.slice(0, 200) : value;
+      if (STAMP_SUPPORTED.test(subject) || Number.isNaN(Date.parse(subject))) return value;
+    }
+  };
+  const tokenCount = () => pick([() => int(0, 1e6), number, () => -int(1, 100), () => pick(['5', null, 1e308, -1e308])])();
+  const usage = () =>
+    wrong(() =>
+      fields({
+        input_tokens: tokenCount(),
+        cached_input_tokens: tokenCount(),
+        cache_write_input_tokens: tokenCount(),
+        output_tokens: tokenCount(),
+        total_tokens: tokenCount(),
+      }, 0.3),
+    );
+  const shortText = () => pick([() => label(), () => anyText(), () => 'x'.repeat(int(195, 205)), () => ''])();
+  const userText = () =>
+    pick([
+      () => anyText(),
+      () => `<environment_context>${anyText()}</environment_context>${chance(0.5) ? anyText() : ''}`,
+      () => `<user_instructions>${run(8)}`,
+      () => 'task placeholder',
+    ])();
+
+  /** A human turn as Codex writes one: the only record that can carry prose. */
+  const userTurn = () => ({
+    type: 'response_item',
+    payload: fields({
+      type: 'message',
+      role: 'user',
+      content: Array.from({ length: int(1, 3) }, () =>
+        pick([() => ({ type: 'input_text', text: userText() }), () => ({ type: 'input_image', image_url: '[redacted]' })])(),
+      ),
+    }),
+  });
+
+  /** One rollout record, shaped like the ones Codex writes, fields missing or mistyped. */
+  function codexRecord(ids) {
+    const someId = () => (ids.length > 0 && chance(0.7) ? pick(ids) : threadId());
+    const at = safeStamp(false);
+    const event = (payload) => ({ type: 'event_msg', payload });
+    const item = (payload) => ({ type: 'response_item', payload });
+    const record = chance(0.1) ? userTurn() : pick([
+      () => ({
+        type: 'session_meta',
+        payload: wrong(() =>
+          fields({
+            id: wrong(someId),
+            timestamp: safeStamp(false),
+            cwd: wrong(() => pick(['/proj/demo', anyText()])),
+            originator: 'codex_cli_rs',
+            cli_version: wrong(shortText),
+            source: pick([
+              'exec', 'vscode', '', () => anyText(), 3, null,
+              { subagent: { thread_spawn: fields({ parent_thread_id: wrong(someId), depth: 1 }) } },
+              { subagent: 1 }, { other: 1 }, [],
+            ].map((v) => (typeof v === 'function' ? v : () => v)))(),
+            parent_thread_id: chance(0.3) ? wrong(someId) : undefined,
+            base_instructions: pick([
+              () => ({ text: '[redacted]', provenance: fields({ type: 'model', model: wrong(shortText) }) }),
+              () => ({ provenance: 'x' }), () => null, () => 'str',
+            ])(),
+          }),
+        ),
+      }),
+      () => ({
+        type: 'turn_context',
+        payload: wrong(() =>
+          fields({
+            turn_id: wrong(uuid), cwd: wrong(() => pick(['/proj/demo', anyText()])),
+            model: wrong(shortText), effort: wrong(() => pick(['high', 'low', shortText()])),
+            approval_policy: 'on-request',
+          }),
+        ),
+      }),
+      () => ({ type: 'token_usage_record', payload: wrong(() => fields({ thread_token_usage: usage(), usage: usage() })) }),
+      () => event(wrong(() => fields({ type: 'task_started', turn_id: wrong(uuid) }))),
+      () => event(wrong(() => fields({ type: pick(['task_complete', 'turn_aborted']), turn_id: wrong(uuid), last_agent_message: '[redacted]' }))),
+      () => event(wrong(() => fields({ type: 'token_count', info: wrong(() => fields({ total_token_usage: usage(), last_token_usage: usage() })) }))),
+      () => event(wrong(() => fields({ type: 'thread_settings_applied', thread_settings: wrong(() => fields({ cwd: wrong(anyText), model: wrong(shortText), reasoning_effort: wrong(shortText) })) }))),
+      () =>
+        event(
+          wrong(() =>
+            fields({
+              type: 'item_completed',
+              item: wrong(() =>
+                fields({
+                  type: pick(['CommandExecution', 'FileChange', 'McpToolCall', 'McpToolCall', 'Extension', 'CollabAgentToolCall', 'ImageView', 'Reasoning', 'AgentMessage', 'SubAgentActivity', 3, null]),
+                  tool: wrong(shortText), command: ['[redacted]'], stdout: '[redacted]',
+                }),
+              ),
+            }),
+          ),
+        ),
+      () => event(fields({ type: pick(['agent_message', 'exec_command_begin', 7]), message: '[redacted]' })),
+      () => item(wrong(() => fields({ type: pick(['custom_tool_call', 'function_call']), name: wrong(() => pick(['exec', 'shell', shortText()])), input: '[redacted]', arguments: '[redacted]' }))),
+      () => item(wrong(() => fields({ type: pick(['custom_tool_call_output', 'function_call_output']), output: '[redacted]' }))),
+      () =>
+        item(
+          wrong(() =>
+            fields({
+              type: 'message',
+              role: pick(['user', 'user', 'assistant', 'developer', 5]),
+              content: wrong(() =>
+                Array.from({ length: int(0, 3) }, () =>
+                  pick([
+                    () => ({ type: 'input_text', text: userText() }),
+                    () => ({ type: 'input_text', text: 7 }),
+                    () => ({ type: 'input_image', image_url: '[redacted]' }),
+                    () => ({ type: 'output_text', text: '[redacted]' }),
+                    () => userText(),
+                    () => null,
+                  ])(),
+                ),
+              ),
+            }),
+          ),
+        ),
+      () => item(fields({ type: pick(['reasoning', 'web_search_call', null]), summary: [{ type: 'summary_text', text: '[redacted]' }] })),
+      () => ({ type: pick(['compacted', 'unknown', 5, null]), payload: anything() }),
+    ])();
+    if (at !== undefined && chance(0.92)) record.timestamp = at;
+    if (chance(0.05)) delete record.payload;
+    return record;
+  }
+
+  /** One line of a rollout: almost always JSON, sometimes the garbage a tailer can hand over. */
+  function codexLine(ids) {
+    const text = JSON.stringify(codexRecord(ids));
+    return pick([
+      () => text, () => text, () => text, () => text, () => text, () => text,
+      () => text.slice(0, int(0, text.length)),
+      () => pick(['', '{', 'null', '[]', '"a string"', '{"payload":1}', '1e400', `{"type":"session_meta","payload":${'['.repeat(140)}`]),
+    ])();
+  }
+
+  const rateWindow = () =>
+    wrong(() =>
+      fields({
+        used_percentage: pick([() => int(0, 100), number, () => -1, () => '5', () => null])(),
+        resets_at: pick([() => int(0, 2e9), () => int(1e12 - 5, 1e12 + 5), () => 0, () => -1, () => rnd() * 2e9, () => '1', () => 2 ** 53])(),
+      }),
+    );
+  function captureDoc(sessionId) {
+    return fields({
+      schemaVersion: pick(VERSIONS),
+      sessionId: wrong(() => sessionId ?? pick([uuid(), uuid(), '', anyText()]), 0.05),
+      wrapper: wrong(shortText),
+      updatedAt: safeStamp(true),
+      payload: wrong(() =>
+        fields({
+          session_id: sessionId,
+          cwd: 'NAZAR-SENTINEL-cwd',
+          transcript_path: 'NAZAR-SENTINEL-transcript',
+          model: wrong(() => fields({ id: wrong(shortText), display_name: wrong(shortText) })),
+          effort: wrong(() => fields({ level: wrong(() => pick(['high', 'medium', shortText()])) })),
+          cost: wrong(() => fields({ total_cost_usd: pick([number, () => -1, () => '1', () => 9.60050075])() })),
+          context_window: wrong(() =>
+            fields({ total_input_tokens: tokenCount(), context_window_size: tokenCount(), used_percentage: pick([number, () => -0.5, () => 16])() }),
+          ),
+          rate_limits: wrong(() => fields({ five_hour: rateWindow(), seven_day: rateWindow(), spend_limit: rateWindow() })),
+        }),
+      ),
+    }, 0.08);
+  }
+  const captureText = (sessionId) => {
+    const text = JSON.stringify(captureDoc(sessionId));
+    return chance(0.1) ? pick(['', '{', 'null', '[]', text.slice(0, int(0, text.length)), `\ufeff${text}`]) : text;
+  };
+
+  /** A JSON object written as text, so a key can appear twice. */
+  const objectText = (entries) => `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${typeof v === 'string' && v.startsWith('\u0000raw:') ? v.slice(5) : JSON.stringify(v)}`).join(',')}}`;
+  const raw = (text) => `\u0000raw:${text}`;
+  const providerKey = () => pick(['claude', 'codex', 'claude', '0', '2', '10', '01', '4294967295', run(int(1, 6)), anyText()]);
+  const windowKey = () => pick(['five_hour', 'seven_day', 'seven_day_fable', 'primary', 'secondary', '1', '0', run(int(1, 6)), anyText()]);
+  function limitsWindow() {
+    return fields({
+      state: pick(['ok', 'ok', 'ok', 'ok', 'stale', 'error', '', 'degraded', 3, undefined, () => anyText()].map((v) => (typeof v === 'function' ? v() : v))),
+      percent: pick([() => int(0, 100), () => rnd() * 100, () => -1, () => 100, () => 100.0001, () => -0, () => 1e308, () => '5', () => null])(),
+      resetsAt: safeStamp(true),
+      windowMinutes: pick([300, 10080, 0, -5, 1e9, '300', null, 0.5, 43200]),
+      error: wrong(shortText),
+      model: wrong(shortText),
+      detailed: pick([true, false, 'true', 1, undefined]),
+    });
+  }
+  function limitsText() {
+    const providers = Array.from({ length: int(0, 4) }, () => [
+      providerKey(),
+      wrong(() =>
+        raw(
+          objectText(
+            Object.entries(
+              fields({
+                configured: pick([true, true, true, true, false, 'true', null, undefined]),
+                plan: wrong(shortText),
+                source: wrong(() => pick(['endpoint', 'rollout', 'statusline', shortText()])),
+                sourceAt: safeStamp(true),
+                binding: wrong(shortText),
+              }),
+            ).concat(
+              chance(0.9)
+                ? [['windows', wrong(() => raw(objectText(Array.from({ length: int(0, 4) }, () => [windowKey(), wrong(limitsWindow)]))))]]
+                : [],
+            ),
+          ),
+        ),
+        0.05,
+      ),
+    ]);
+    const top = Object.entries(
+      fields({
+        schemaVersion: pick([...VERSIONS, 1e308]),
+        updatedAt: safeStamp(true),
+      }, 0.05),
+    ).concat(chance(0.95) ? [['providers', chance(0.95) ? raw(objectText(providers)) : anything()]] : []);
+    const text = objectText(top);
+    return chance(0.08) ? pick(['', '{ half', '[]', 'null', `\ufeff${text}`, text.slice(0, int(0, text.length))]) : text;
+  }
+
+  const WRAPPER = 'nazar-statusline';
+  const command = () =>
+    pick([
+      WRAPPER, `${WRAPPER} --chain`, `sh -c "${WRAPPER}"`, 'starship prompt', '', 'x'.repeat(300) + WRAPPER,
+      'y'.repeat(190) + WRAPPER, () => anyText(), () => 5, () => null,
+    ].map((v) => (typeof v === 'function' ? v : () => v)))();
+  function settingsText() {
+    const doc = fields({
+      statusLine: pick([
+        () => fields({ type: 'command', command: command() }),
+        () => ({ command: command() }), () => command(), () => null, () => [], () => ({}), () => 7,
+      ])(),
+      permissions: { allow: ['Bash(NAZAR-SENTINEL)'] },
+      env: { SECRET: 'NAZAR-SENTINEL' },
+    }, 0.2);
+    const text = JSON.stringify(doc, null, chance(0.5) ? 2 : 0);
+    return chance(0.1) ? pick(['', '{ "statusLine": { "comm', '[]', '"a string"', text.slice(0, int(0, text.length))]) : text;
+  }
+
+  /* ---- trees on disk ---- */
+
+  const temps = [];
+  const tempDir = (label) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), `nazar-diff-b-${label}-`));
+    temps.push(dir);
+    return dir;
+  };
+  const cleanUp = () => {
+    for (const dir of temps.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  };
+  process.on('exit', cleanUp);
+  const setMtime = (file, ms) => fs.utimesSync(file, ms / 1000, ms / 1000);
+
+  const BASE_NOW = 1_788_756_000_000;
+  const age = (silence) =>
+    pick([() => int(0, 5000), () => silence + int(-2000, 2000), () => int(0, 300_000), () => int(1e6, 1e8), () => -int(0, 5000)])();
+
+  /** Rollout text for one thread: a session_meta first, usually, then a stream. */
+  function rolloutText(ids, lines) {
+    const out = [];
+    if (chance(0.85)) out.push(JSON.stringify({ timestamp: safeStamp(false), type: 'session_meta', payload: { id: ids[0], timestamp: safeStamp(false), cwd: chance(0.8) ? '/proj/demo' : anyText(), cli_version: '0.0.0', source: pick(['exec', 'vscode', { subagent: { thread_spawn: { parent_thread_id: pick(ids) } } }]), base_instructions: { text: '[redacted]', provenance: { model: 'gpt-0-demo' } } } }));
+    for (let i = 0; i < lines; i += 1) out.push(codexLine(ids));
+    const eol = chance(0.15) ? '\r\n' : '\n';
+    let text = out.join(eol);
+    if (chance(0.8)) text += eol;
+    if (chance(0.05)) text = `\ufeff${text}`;
+    return text;
+  }
+
+  /** A Codex home: `sessions/<y>/<m>/<d>/rollout-*` plus locks, mtimes around the silence. */
+  function codexStore(silence, now) {
+    const root = tempDir('codex');
+    const sessionsDir = path.join(root, 'sessions');
+    const locksDir = path.join(root, 'thread-writer-locks');
+    const threads = Array.from({ length: int(1, 6) }, threadId);
+    const files = [];
+    if (chance(0.92)) {
+      fs.mkdirSync(sessionsDir);
+      if (chance(0.1)) fs.writeFileSync(path.join(sessionsDir, 'notes.txt'), 'x');
+      for (const year of [...new Set(Array.from({ length: int(1, 3) }, () => pick(['2025', '2026', '2027', 'notes', '0999'])))]) {
+        const yearDir = path.join(sessionsDir, year);
+        fs.mkdirSync(yearDir);
+        for (const month of [...new Set(Array.from({ length: int(0, 3) }, () => pick(['01', '09', '10', '12', 'x'])))]) {
+          const monthDir = path.join(yearDir, month);
+          fs.mkdirSync(monthDir);
+          if (chance(0.1)) fs.writeFileSync(path.join(monthDir, 'stray'), 'a file where a day should be');
+          for (const day of [...new Set(Array.from({ length: int(0, 5) }, () => String(int(1, 31)).padStart(2, '0')))]) {
+            const dayDir = path.join(monthDir, day);
+            fs.mkdirSync(dayDir);
+            for (let n = int(0, 4); n > 0; n -= 1) {
+              const own = pick(threads);
+              const other = pick(threads);
+              const name = pick([
+                () => `rollout-2026-09-09T04-00-0${int(0, 9)}-${own}.jsonl`,
+                () => `rollout-2026-09-09T04-00-0${int(0, 9)}-${other}_${own}.jsonl`,
+                () => `rollout-2026-09-09T04-00-0${int(0, 9)}-${own}.jsonl.zst`,
+                () => `rollout-${run(int(1, 8))}.jsonl`,
+                () => `notes-${run(4)}.jsonl`,
+              ])();
+              const file = path.join(dayDir, name);
+              if (fs.existsSync(file)) continue;
+              fs.writeFileSync(file, rolloutText([chance(0.85) ? own : threadId(), ...threads], int(0, 25)));
+              setMtime(file, now - age(silence));
+              files.push({ file, ids: [own, ...threads] });
+            }
+          }
+        }
+      }
+    }
+    if (chance(0.88)) {
+      fs.mkdirSync(locksDir);
+      for (const id of threads) if (chance(0.5)) fs.writeFileSync(path.join(locksDir, `${id}.lock`), '');
+      if (chance(0.3)) fs.writeFileSync(path.join(locksDir, '.coordination.lock'), '');
+      if (chance(0.1)) fs.writeFileSync(path.join(locksDir, 'stray.txt'), '');
+    }
+    return { root, sessionsDir, locksDir, threads, files };
+  }
+
+  /* ---- what the TypeScript says ---- */
+
+  const views = (sessions) =>
+    sessions.map((session) => ({
+      ...session,
+      roots: [],
+      orphans: [],
+      treeRead: true,
+      ...(session.lastWriteAt === undefined ? {} : { transcriptAt: session.lastWriteAt }),
+    }));
+  const codexPass = (codex, now, home) => {
+    const sessions = codex.snapshot();
+    return {
+      scan: codex.scan(),
+      sessions: [...sessions],
+      wire: wireText(snapshot.toWireState({ generatedAt: now, sessions: views(sessions), commandAvailable: false, warnings: 0 }, { home, task: true })),
+    };
+  };
+  const captureScan = (scan) => ({
+    configured: scan.configured,
+    warnings: scan.warnings,
+    newestAt: scan.newestAt,
+    captures: [...scan.captures.entries()],
+    newest: core.newestCapture(scan)?.sessionId,
+  });
+  const quotaAnswer = (quota) =>
+    quota === undefined ? null : { raw: quota, wire: wireText(snapshot.toWireQuota(quota)) };
+  const codexOptions = (c, now) => ({
+    sessionsDir: c.sessionsDir,
+    locksDir: c.locksDir,
+    watch: false,
+    ...(c.days === undefined ? {} : { days: c.days }),
+    ...(c.silenceMs === undefined ? {} : { silenceMs: c.silenceMs }),
+    taskText: c.task,
+    now,
+  });
+
+  const ops = {
+    'b-codex-line': {
+      count: 6000,
+      make: () => {
+        const ids = Array.from({ length: int(0, 3) }, threadId);
+        return { raw: codexLine(ids), task: chance(0.5) };
+      },
+      ts: (c) => canon(core.extractCodexLine(c.raw, { taskText: c.task }) ?? null),
+    },
+    'b-capture': {
+      count: 3000,
+      make: () => {
+        const c = { raw: captureText() };
+        if (chance(0.7)) c.fileAt = pick([BASE_NOW + rnd() * 1e6, 0, -1, 1.5]);
+        return c;
+      },
+      ts: (c) => canon(core.parseStatuslineCapture(c.raw, c.fileAt) ?? null),
+    },
+    'b-limits': {
+      count: 3000,
+      make: () => ({ raw: limitsText() }),
+      ts: (c) => canon(core.parseLimitsDocument(c.raw)),
+    },
+    'b-binding': {
+      count: 1500,
+      make: () => ({
+        windows: Array.from({ length: int(0, 5) }, () => {
+          const w = { key: pick(['a', 'b', 'five_hour', 'seven_day', 'A', '\u{1F4CA}', 'é', run(int(0, 3))]), state: 'ok' };
+          if (chance(0.8)) w.percent = pick([10, 40, 40, 0, 100, rnd() * 100, -0]);
+          if (chance(0.7)) w.windowMinutes = pick([300, 10080, 300, 0.5, 1e9]);
+          return w;
+        }),
+      }),
+      ts: (c) => canon(core.bindingWindow(c.windows) ?? null),
+    },
+    'b-quota': {
+      count: 2000,
+      make: () => {
+        const c = { capturesConfigured: chance(0.8) };
+        if (chance(0.6)) c.limits = limitsText();
+        if (chance(0.5)) c.fileAt = BASE_NOW - int(0, 1e6);
+        const ids = Array.from({ length: int(1, 3) }, uuid);
+        c.captures = Array.from({ length: int(0, 4) }, () => [captureText(pick(ids)), chance(0.6) ? BASE_NOW - int(0, 1e6) : null]);
+        return c;
+      },
+      ts: (c) => {
+        let limits = { configured: false };
+        if (c.limits !== undefined) {
+          const parsed = core.parseLimitsDocument(c.limits);
+          limits = { configured: true, ...('error' in parsed ? { error: parsed.error } : { document: parsed.document }), ...(c.fileAt === undefined ? {} : { fileAt: c.fileAt }) };
+        }
+        const captures = new Map();
+        for (const [text, fileAt] of c.captures) {
+          const capture = core.parseStatuslineCapture(text, fileAt ?? undefined);
+          if (capture !== undefined) captures.set(capture.sessionId, capture);
+        }
+        return canon(quotaAnswer(core.selectQuota(limits, { configured: c.capturesConfigured, captures, warnings: 0 })));
+      },
+    },
+    'b-status-line': {
+      count: 2000,
+      make: () => ({ raw: settingsText(), file: pick(['f', 'C:\\proj\\.claude\\settings.json', '/proj/.claude/settings.local.json']) }),
+      ts: (c) => canon(core.statusLineOf(c.raw, c.file) ?? null),
+    },
+    'b-project': {
+      count: 300,
+      make: () => {
+        const cwd = tempDir('project');
+        if (chance(0.85)) {
+          fs.mkdirSync(path.join(cwd, '.claude'));
+          for (const name of ['settings.json', 'settings.local.json']) {
+            const target = path.join(cwd, '.claude', name);
+            if (chance(0.1)) fs.mkdirSync(target);
+            else if (chance(0.7)) fs.writeFileSync(target, settingsText());
+          }
+        }
+        return { cwd };
+      },
+      ts: async (c) => canon(await core.readProjectStatusLines(c.cwd)),
+    },
+    'b-captures-dir': {
+      count: 300,
+      make: () => {
+        const dir = tempDir('captures');
+        if (chance(0.1)) return { dir: path.join(dir, 'absent') };
+        const ids = Array.from({ length: int(1, 4) }, uuid);
+        for (let n = int(0, 6); n > 0; n -= 1) {
+          const id = pick(ids);
+          const name = pick([`${id}.json`, `${id}.json`, `copy-${id}.json`, 'chain.json', 'notes.txt', `${run(4)}.json`]);
+          const file = path.join(dir, name);
+          if (fs.existsSync(file)) continue;
+          if (chance(0.05)) {
+            fs.mkdirSync(file);
+            continue;
+          }
+          fs.writeFileSync(file, captureText(chance(0.8) ? id : undefined));
+          setMtime(file, BASE_NOW - int(0, 1e7) + rnd());
+        }
+        return { dir };
+      },
+      ts: async (c) => canon(captureScan(await core.readCapturesDir(c.dir))),
+    },
+    'b-limits-file': {
+      count: 300,
+      make: () => {
+        const dir = tempDir('limits');
+        const file = path.join(dir, 'limits.json');
+        if (chance(0.1)) fs.mkdirSync(file);
+        else if (chance(0.9)) {
+          fs.writeFileSync(file, limitsText());
+          setMtime(file, BASE_NOW - int(0, 1e7) + rnd());
+        }
+        return { file };
+      },
+      ts: async (c) => canon(await core.readLimitsFile(c.file)),
+    },
+    'b-codex-store': {
+      count: 600,
+      make: () => {
+        const silenceMs = pick([undefined, undefined, 0, 1000, 90_000, int(0, 200_000)]);
+        const now = BASE_NOW + int(0, 1e6);
+        const store = codexStore(silenceMs ?? 90_000, now);
+        return {
+          sessionsDir: store.sessionsDir,
+          locksDir: store.locksDir,
+          days: pick([undefined, undefined, 0, 1, 2, 3, 7, 10]),
+          silenceMs,
+          task: chance(0.5),
+          now,
+          home: pick(HOMES),
+        };
+      },
+      ts: async (c) => {
+        const codex = new core.CodexSessions(codexOptions(c, () => c.now));
+        await codex.refresh();
+        return canon(codexPass(codex, c.now, c.home));
+      },
+    },
+  };
+
+  /** A few rollouts past the 4 MiB read cap, so a pass drains in slices. */
+  const bigStores = () => {
+    const out = [];
+    for (let k = 0; k < Math.max(1, Math.round(2 * SCALE)); k += 1) {
+      const now = BASE_NOW;
+      const store = codexStore(90_000, now);
+      if (store.files.length === 0 || !fs.existsSync(store.sessionsDir)) continue;
+      const { file, ids } = store.files[0];
+      const filler = JSON.stringify({ timestamp: '2026-09-09T04:03:00.000Z', type: 'response_item', payload: { type: 'function_call', name: 'exec', arguments: 'x'.repeat(4000) } });
+      const lines = [];
+      for (let size = 0; size < 9 * 1024 * 1024; size += filler.length + 1) lines.push(filler);
+      lines.push(...Array.from({ length: 20 }, () => codexLine(ids)));
+      fs.appendFileSync(file, `\n${lines.join('\n')}\n`);
+      setMtime(file, now - 1000);
+      if (fs.existsSync(store.locksDir)) fs.writeFileSync(path.join(store.locksDir, `${ids[0]}.lock`), '');
+      out.push({ op: 'b-codex-store', sessionsDir: store.sessionsDir, locksDir: store.locksDir, task: true, now, home: pick(HOMES) });
+    }
+    return out;
+  };
+
+  /* ---- the live oracle ---- */
+
+  function liveOracle() {
+    const child = spawn(
+      'cargo',
+      ['run', '-q', '-p', 'nazar-core', '--example', 'oracle', '--features', 'deserialize', '--', '--lane-b-live'],
+      { cwd: root, stdio: ['pipe', 'pipe', 'inherit'] },
+    );
+    // Split on LF alone: `readline` also breaks at U+2028 and U+2029, which a JSON string
+    // may carry raw.
+    const waiting = [];
+    let pending = '';
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => {
+      pending += chunk;
+      for (let at = pending.indexOf('\n'); at >= 0; at = pending.indexOf('\n')) {
+        const line = pending.slice(0, at);
+        pending = pending.slice(at + 1);
+        if (line.length > 0) waiting.shift()?.(JSON.parse(line));
+      }
+    });
+    return {
+      ask: (request) =>
+        new Promise((resolve) => {
+          waiting.push(resolve);
+          child.stdin.write(`${JSON.stringify(request)}\n`);
+        }),
+      close: () =>
+        new Promise((resolve) => {
+          child.on('close', resolve);
+          child.stdin.end();
+        }),
+    };
+  }
+
+  const tally = { cases: 0, passes: 0, same: 0, different: 0 };
+  const shown = [];
+  const compare = (label, want, got) => {
+    tally.passes += 1;
+    const fixed = JSON.stringify(wellFormed(want, { changed: false }));
+    if (got.error === undefined && JSON.stringify(got.out) === fixed) {
+      tally.same += 1;
+      return;
+    }
+    tally.different += 1;
+    if (shown.length < 3) shown.push(`${label}\n  ts:   ${fixed.slice(0, 600)}\n  rust: ${JSON.stringify(got).slice(0, 600)}`);
+  };
+
+  /** Readers driven across passes while the script changes what they read. */
+  async function liveScenarios(oracle) {
+    const n = Math.max(1, Math.round(250 * SCALE));
+    for (let s = 0; s < n; s += 1) {
+      tally.cases += 1;
+      const id = `s${s}`;
+      const kind = pick(['codex', 'codex', 'codex', 'captures', 'limits']);
+      if (kind === 'codex') {
+        const silenceMs = pick([undefined, 1000, 90_000, 60_000]);
+        const silence = silenceMs ?? 90_000;
+        let now = BASE_NOW + int(0, 1e6);
+        const store = codexStore(silence, now);
+        const c = { sessionsDir: store.sessionsDir, locksDir: store.locksDir, days: pick([undefined, 2, 7]), silenceMs, task: chance(0.5) };
+        let clock = now;
+        const codex = new core.CodexSessions(codexOptions(c, () => clock));
+        let changed = false;
+        codex.on('change', () => {
+          changed = true;
+        });
+        await oracle.ask({ op: 'codex-open', id, ...c });
+        const home = pick(HOMES);
+        for (let step = int(2, 6); step > 0; step -= 1) {
+          const files = store.files.filter((f) => fs.existsSync(f.file));
+          const target = files.length > 0 ? pick(files) : undefined;
+          const mutate = pick(['append', 'append', 'rewrite', 'remove', 'touch', 'lock', 'unlock', 'add', 'none']);
+          if (target !== undefined && mutate === 'append') {
+            fs.appendFileSync(target.file, `${Array.from({ length: int(1, 6) }, () => codexLine(target.ids)).join('\n')}${chance(0.8) ? '\n' : ''}`);
+            setMtime(target.file, now - int(0, 3000));
+          } else if (target !== undefined && mutate === 'rewrite') {
+            fs.writeFileSync(target.file, rolloutText(target.ids, int(0, 6)));
+            setMtime(target.file, now - age(silence));
+          } else if (target !== undefined && mutate === 'remove') {
+            fs.rmSync(target.file);
+          } else if (target !== undefined && mutate === 'touch') {
+            setMtime(target.file, now - age(silence));
+          } else if (mutate === 'lock' && fs.existsSync(store.locksDir)) {
+            fs.writeFileSync(path.join(store.locksDir, `${pick(store.threads)}.lock`), '');
+          } else if (mutate === 'unlock' && fs.existsSync(store.locksDir)) {
+            for (const name of fs.readdirSync(store.locksDir)) if (chance(0.5)) fs.rmSync(path.join(store.locksDir, name));
+          } else if (mutate === 'add' && files.length > 0) {
+            const dayDir = path.dirname(pick(files).file);
+            const own = pick(store.threads);
+            const file = path.join(dayDir, `rollout-2026-09-09T05-00-0${int(0, 9)}-${own}.jsonl`);
+            if (!fs.existsSync(file)) {
+              fs.writeFileSync(file, rolloutText([own, ...store.threads], int(0, 8)));
+              setMtime(file, now - int(0, 2000));
+              store.files.push({ file, ids: [own, ...store.threads] });
+            }
+          }
+          clock = now;
+          changed = false;
+          await codex.refresh();
+          const want = canon({ ...codexPass(codex, now, home), changed });
+          compare(`#${id} codex step ${mutate}`, want, await oracle.ask({ op: 'codex-pass', id, now, home }));
+          now += pick([0, 1000, 30_000, 60_000, 91_000, 200_000]);
+        }
+      } else if (kind === 'captures') {
+        const dir = tempDir('live-captures');
+        const reader = new core.StatuslineCaptures({ dir, watch: false });
+        let changed = false;
+        reader.on('change', () => {
+          changed = true;
+        });
+        await oracle.ask({ op: 'captures-open', id, dir });
+        const ids = Array.from({ length: int(1, 3) }, uuid);
+        let last;
+        for (let step = int(2, 6); step > 0; step -= 1) {
+          const sessionId = pick(ids);
+          const file = path.join(dir, `${sessionId}.json`);
+          const mutate = pick(['write', 'same', 'stamp', 'broken', 'remove', 'none']);
+          if (mutate === 'write') fs.writeFileSync(file, (last = captureText(sessionId)));
+          else if (mutate === 'same' && last !== undefined) fs.writeFileSync(file, last);
+          else if (mutate === 'stamp' && last !== undefined) fs.writeFileSync(file, last.replace(/"updatedAt":"[^"]*"/, `"updatedAt":"2026-09-07T07:57:${String(int(10, 59))}Z"`));
+          else if (mutate === 'broken') fs.writeFileSync(path.join(dir, `${run(4)}.json`), '{ half');
+          else if (mutate === 'remove' && fs.existsSync(file)) fs.rmSync(file);
+          if (fs.existsSync(file) && fs.statSync(file).isFile()) setMtime(file, BASE_NOW + int(0, 1e6) + rnd());
+          changed = false;
+          await reader.refresh();
+          compare(`#${id} captures step ${mutate}`, canon({ changed, scan: captureScan(reader.snapshot()) }), await oracle.ask({ op: 'captures-pass', id }));
+        }
+      } else {
+        const dir = tempDir('live-limits');
+        const file = path.join(dir, 'limits.json');
+        const reader = new core.LimitsWatcher({ file, watch: false });
+        let changed = false;
+        reader.on('change', () => {
+          changed = true;
+        });
+        await oracle.ask({ op: 'limits-open', id, file });
+        let last;
+        for (let step = int(2, 6); step > 0; step -= 1) {
+          const mutate = pick(['write', 'same', 'remove', 'none']);
+          if (mutate === 'write') fs.writeFileSync(file, (last = limitsText()));
+          else if (mutate === 'same' && last !== undefined) fs.writeFileSync(file, last);
+          else if (mutate === 'remove' && fs.existsSync(file)) fs.rmSync(file);
+          if (fs.existsSync(file)) setMtime(file, BASE_NOW + int(0, 1e6) + rnd());
+          changed = false;
+          await reader.refresh();
+          compare(`#${id} limits step ${mutate}`, canon({ changed, scan: reader.snapshot() }), await oracle.ask({ op: 'limits-pass', id }));
+        }
+      }
+      await oracle.ask({ op: 'close', id });
+    }
+  }
+
+  /* ---- this machine's own stores: hashes and counts only ---- */
+
+  async function realData(oracle) {
+    const hash = (value) => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 12);
+    const rows = [];
+    const check = async (label, tsAnswer, rustAnswer, counts) => {
+      // The stores are live: a write between the two reads is retried, three times at most.
+      let attempts = 0;
+      let want;
+      let got;
+      do {
+        attempts += 1;
+        want = canon(wellFormed(await tsAnswer(), { changed: false }));
+        got = await rustAnswer();
+      } while (JSON.stringify(got.out) !== JSON.stringify(want) && attempts < 3);
+      const same = got.error === undefined && JSON.stringify(got.out) === JSON.stringify(want);
+      rows.push(`${label.padEnd(18)} ts ${hash(want)}  rust ${hash(got.out ?? got.error)}  ${same ? 'same' : 'DIFFERENT'}  attempts ${attempts}  ${counts(want)}`);
+      return same;
+    };
+    const now = Date.now();
+    const sessionsDir = core.codexSessionsDirPath();
+    const locksDir = core.codexThreadLocksDirPath();
+    let ok = true;
+    ok =
+      (await check(
+        'codex store',
+        async () => {
+          const codex = new core.CodexSessions(codexOptions({ sessionsDir, locksDir, task: false }, () => now));
+          await codex.refresh();
+          return codexPass(codex, now, os.homedir());
+        },
+        () => oracle.ask({ op: 'b-live-batch', case: { op: 'b-codex-store', sessionsDir, locksDir, task: false, now, home: os.homedir() } }),
+        (v) => `configured ${v.scan.configured}, rollouts ${v.scan.rollouts}, compressed ${v.scan.compressed}, locks ${v.scan.locks}, sessions ${v.scan.sessions}`,
+      )) && ok;
+    // Every rollout the store pass lists, line by line through the tailer and the parser,
+    // task text off: events are metadata, and only their hash leaves this process.
+    const rollouts = [];
+    {
+      const days = [];
+      const dirs = (dir) => {
+        try {
+          return fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort().reverse();
+        } catch {
+          return [];
+        }
+      };
+      outer: for (const y of dirs(sessionsDir))
+        for (const m of dirs(path.join(sessionsDir, y)))
+          for (const d of dirs(path.join(sessionsDir, y, m))) {
+            days.push(path.join(sessionsDir, y, m, d));
+            if (days.length >= 7) break outer;
+          }
+      for (const day of days)
+        for (const name of fs.readdirSync(day))
+          if (name.startsWith('rollout-') && name.endsWith('.jsonl')) rollouts.push(path.join(day, name));
+    }
+    let lines = 0;
+    for (const file of rollouts) {
+      const tsEvents = async () => {
+        const tailer = new core.TranscriptTailer(file, { maxBytesPerRead: 4 * 1024 * 1024 });
+        const events = [];
+        for (;;) {
+          const result = await tailer.read();
+          for (const line of result.lines) events.push(core.extractCodexLine(line, { taskText: false }) ?? null);
+          if (result.bytesRead === 0) break;
+        }
+        lines = events.length;
+        return events;
+      };
+      ok =
+        (await check(
+          `rollout ${rollouts.indexOf(file) + 1}/${rollouts.length}`,
+          tsEvents,
+          () => oracle.ask({ op: 'b-live-batch', case: { op: 'b-codex-file-events', file } }),
+          () => `lines ${lines}`,
+        )) && ok;
+    }
+    const capturesDir = core.statuslineCapturesDir();
+    ok =
+      (await check(
+        'captures',
+        async () => captureScan(await core.readCapturesDir(capturesDir)),
+        () => oracle.ask({ op: 'b-live-batch', case: { op: 'b-captures-dir', dir: capturesDir } }),
+        (v) => `configured ${v.configured}, captures ${v.captures.length}, warnings ${v.warnings}`,
+      )) && ok;
+    const limitsFile = core.nazarLimitsPath();
+    ok =
+      (await check(
+        'limits.json',
+        async () => core.readLimitsFile(limitsFile),
+        () => oracle.ask({ op: 'b-live-batch', case: { op: 'b-limits-file', file: limitsFile } }),
+        (v) => `configured ${v.configured}, document ${v.document !== undefined}, providers ${v.document?.providers.length ?? 0}, error ${v.error !== undefined}`,
+      )) && ok;
+    process.stdout.write(`lane B against this machine's stores (hashes and counts only)\n\n${rows.join('\n')}\n`);
+    return ok;
+  }
+
+  if (process.argv.includes('--real')) {
+    const oracle = liveOracle();
+    const ok = await realData(oracle);
+    await oracle.close();
+    cleanUp();
+    process.exit(ok ? 0 : 1);
+  }
+
+  const oracle = liveOracle();
+  await liveScenarios(oracle);
+  await oracle.close();
+  process.stdout.write(
+    `lane B, readers across passes: ${tally.cases} scenarios, ${tally.passes} passes, ${tally.same} same, ${tally.different} different\n${shown.map((s) => `\n${s}\n`).join('')}\n`,
+  );
+
+  // The ops that read a tree on disk answer asynchronously, so their cases and the
+  // TypeScript's answers are made here, and the batch below takes them in order; the trees
+  // stay on disk until the Rust has read them too.
+  for (const op of ['b-project', 'b-captures-dir', 'b-limits-file', 'b-codex-store']) {
+    const spec = ops[op];
+    const made = op === 'b-codex-store' ? bigStores() : [];
+    for (let i = Math.max(1, Math.round(spec.count * SCALE)); i > 0; i -= 1) made.push({ op, ...spec.make() });
+    const answers = [];
+    for (const c of made) {
+      c.bIndex = answers.length;
+      answers.push(await spec.ts(c));
+    }
+    ops[op] = { count: made.length / SCALE, make: () => made.shift(), ts: (c) => answers[c.bIndex] };
+    ops[op].answers = answers;
+  }
+
+  // What the cases exercise, so a zero is not a zero over nothing: a sample of the pure ops,
+  // and every answer of the tree ops.
+  const share = (list, test) => `${list.filter(test).length}/${list.length}`;
+  const sample = (op, n = 400) => Array.from({ length: n }, () => ops[op].ts({ op, ...ops[op].make() }));
+  const lines = sample('b-codex-line');
+  const quotas = sample('b-quota');
+  const limits = sample('b-limits');
+  const stores = ops['b-codex-store'].answers;
+  const dirs = ops['b-captures-dir'].answers;
+  process.stdout.write(
+    [
+      `lane B coverage: codex lines with an event ${share(lines, (v) => v !== null)}, with task text ${share(lines, (v) => v?.taskText !== undefined)}`,
+      `  captures parsed ${share(sample('b-capture'), (v) => v !== null)}, limits documents ${share(limits, (v) => v.document !== undefined)} (with a window ${share(limits, (v) => v.document?.providers.some((p) => p.windows.length > 0))})`,
+      `  quota from limits.json ${share(quotas, (v) => v?.raw.source === 'limits.json')}, from a capture ${share(quotas, (v) => v?.raw.source === 'statusline')}, bindings ${share(sample('b-binding'), (v) => v !== null)}, status lines ${share(sample('b-status-line'), (v) => v !== null)}`,
+      `  stores with sessions ${share(stores, (v) => v.sessions.length > 0)} (${stores.reduce((n, v) => n + v.sessions.length, 0)} sessions, ${stores.reduce((n, v) => n + v.sessions.filter((s) => s.state === 'alive').length, 0)} alive, ${stores.reduce((n, v) => n + v.sessions.filter((s) => s.status === 'busy').length, 0)} busy), configured ${share(stores, (v) => v.scan.configured)}, with compressed ${share(stores, (v) => v.scan.compressed > 0)}`,
+      `  capture directories with captures ${share(dirs, (v) => v.captures.length > 0)}, with warnings ${share(dirs, (v) => v.warnings > 0)}\n\n`,
+    ].join('\n'),
+  );
+  return { ops, different: tally.different };
+})();
+for (const [op, spec] of Object.entries(laneB.ops)) OPS[op] = spec;
 
 /** Lone surrogates become U+FFFD, the crate's representation rule. */
 function wellFormed(value, mark) {
@@ -901,4 +1775,4 @@ for (const difference of differences) {
   shown.set(difference.op, already + 1);
   process.stdout.write(`\n#${difference.index} ${difference.op}\n  case: ${JSON.stringify(difference.case).replaceAll(tmp, '<tmp>').slice(0, 600)}\n  ts:   ${JSON.stringify(difference.typescript).slice(0, 600)}\n  rust: ${JSON.stringify(difference.rust).slice(0, 600)}\n`);
 }
-process.exit(totalDifferent === 0 ? 0 : 1);
+process.exit(totalDifferent === 0 && laneB.different === 0 ? 0 : 1);

@@ -32,7 +32,13 @@ serde = { version = "1", features = ["derive"] }
 # number read from a file the nearest `f64`, as `JSON.parse` does: without it serde_json's
 # faster parse lands one unit in the last place off on some inputs, and a cost of
 # `1722555590490.8105` reached the canvas as `…8103` (found by the differential check).
-serde_json = { version = "1", features = ["raw_value", "float_roundtrip"] }
+serde_json = { version = "1", features = ["raw_value", "float_roundtrip", "preserve_order"] }
+# Lane B: `preserve_order` keeps an object's keys in the order the file wrote them, with
+# a duplicate key keeping its first place and its last value, which is `JSON.parse`'s
+# rule. `limits.json`'s providers and windows reach the canvas in that order
+# (`limits_file::js_entries`). The desktop shell already turns the feature on, so the
+# workspace build had it and `cargo test -p nazar-core` did not; now both do. `indexmap`
+# is already in Cargo.lock under serde_json.
 
 # `kill(pid, 0)`, the unix half of the liveness probe. Already linked into every unix
 # build of the desktop shell.

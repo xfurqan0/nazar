@@ -40,7 +40,14 @@ fn decode<T: serde::de::DeserializeOwned>(case: &Value, key: &str) -> Result<T, 
         .map_err(|error| format!("bad {key}: {error}"))
 }
 
+// Lane B: the other sources (`examples/oracle_b/mod.rs`).
+#[path = "oracle_b/mod.rs"]
+mod lane_b;
+
 fn run(case: &Value) -> Result<Value, String> {
+    if let Some(answer) = lane_b::run(case) {
+        return answer;
+    }
     Ok(match text(case, "op") {
         "slug" => {
             let cwd = text(case, "cwd");
@@ -139,6 +146,9 @@ fn run(case: &Value) -> Result<Value, String> {
 mod lane_a;
 
 fn main() -> io::Result<()> {
+    if std::env::args().any(|arg| arg == "--lane-b-live") {
+        return lane_b::interactive();
+    }
     let stdin = io::stdin();
     let mut out = BufWriter::new(io::stdout().lock());
     for line in stdin.lock().lines() {
