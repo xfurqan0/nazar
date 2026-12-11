@@ -18,7 +18,10 @@
 //!
 //! 5. **How does a terminal in the panes module start?** [`panes`] holds what N-WP24's
 //!    terminals decide before anything is spawned: the id, the folder, the shell by full
-//!    path, the pacing of their output, and where each webview may navigate.
+//!    path, the pacing of their output, and where each webview may navigate. Since N-WP26
+//!    also the folder a canvas tab's redacted root stands for, and how a switch puts an
+//!    agent in front of the shell.
+//! 6. **How is the window shared?** [`views`] holds N-WP26's view, agent and focus rules.
 //!
 //! Keeping them here rather than in `apps/desktop` is not tidiness. It is what lets the
 //! whole of the jump ladder's reasoning be tested with fake data — a hand-written process
@@ -34,3 +37,4 @@ pub mod panes;
 pub mod proc;
 pub mod rank;
 pub mod tabs;
+pub mod views;

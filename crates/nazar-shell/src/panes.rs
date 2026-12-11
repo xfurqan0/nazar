@@ -8,9 +8,10 @@
 //!
 //! * **which id a terminal gets** — [`TerminalTable`], ids that are never reused;
 //! * **which folder it starts in** — [`working_directory`], an existing absolute folder or
-//!   the home folder;
+//!   the home folder, and since N-WP26 [`tab_folder`], the folder a canvas tab's redacted
+//!   root stands for;
 //! * **which program it runs** — [`windows_shell`], `pwsh`, else Windows PowerShell, else
-//!   `cmd`, each by full path;
+//!   `cmd`, each by full path, and [`with_agent`], the same shell starting an agent first;
 //! * **how its output is paced** — [`Pacer`], at most one send per [`FRAME`] while busy;
 //! * **when its reader stops** — [`Credit`], once [`ACK_WINDOW`] bytes are read and not yet
 //!   parsed by the page (N-WP25);
@@ -236,6 +237,93 @@ pub fn working_directory(
     }
 }
 
+/// What the server writes in place of a credential (`packages/server/src/redact.ts`,
+/// `SECRET_MASK`). A root carrying it is not a folder anybody has.
+pub const REDACTION_MASK: &str = "[redacted]";
+
+/// What the server ends a cut path with (`redact.ts`, after `REDACTION_HEAD` characters).
+pub const TRUNCATION_MARK: char = '…';
+
+/// The folder a canvas tab's root stands for (N-WP26).
+///
+/// **The root is the redacted one, on purpose.** A project tab's root is a session's
+/// working directory as the wire carried it: the home folder collapsed to `~`, cut at 80
+/// characters with an ellipsis, credentials masked. The unredacted path never reaches the
+/// browser and this package does not change that, so the shell turns the redacted form
+/// back into a folder where it can and says so where it cannot:
+///
+/// * `~` alone, or `~` and a separator, is the home folder and what follows it;
+/// * a root that was cut (`…` at the end) or masked (`[redacted]`) is not a path any
+///   more — part of it is missing — so it opens at home and **says it fell back**;
+/// * anything else follows [`working_directory`]: an existing absolute folder, or home.
+///
+/// An empty root — the All tab, a manual tab — is home and is not a fall-back.
+#[must_use]
+pub fn tab_folder(
+    root: &str,
+    home: Option<&Path>,
+    is_dir: &dyn Fn(&Path) -> bool,
+) -> WorkingDirectory {
+    let asked = root.trim();
+    let at_home = || home.filter(|home| is_dir(home)).map(Path::to_path_buf);
+    if asked.is_empty() {
+        return WorkingDirectory {
+            path: at_home(),
+            fell_back: false,
+        };
+    }
+    if asked.ends_with(TRUNCATION_MARK) || asked.contains(REDACTION_MASK) {
+        return WorkingDirectory {
+            path: at_home(),
+            fell_back: true,
+        };
+    }
+    // A network or device path (`\\server\share`, `\\?\…`, `//server`) is never looked at:
+    // asking Windows whether `\\host\share` is a folder is an SMB connection to `host`, and
+    // the root came from a page. A project tab's folder is on this machine's own disks.
+    if asked.starts_with(r"\\")
+        || asked.starts_with("//")
+        || asked.starts_with(r"\/")
+        || asked.starts_with(r"/\")
+    {
+        return WorkingDirectory {
+            path: at_home(),
+            fell_back: true,
+        };
+    }
+    if let Some(rest) = asked.strip_prefix('~') {
+        let under = rest.trim_start_matches(['/', '\\']);
+        // `~user` is somebody else's home, which this shell does not look up.
+        if rest.len() == under.len() && !rest.is_empty() {
+            return WorkingDirectory {
+                path: at_home(),
+                fell_back: true,
+            };
+        }
+        let Some(home) = home else {
+            return WorkingDirectory {
+                path: None,
+                fell_back: true,
+            };
+        };
+        let mut folder = home.to_path_buf();
+        for part in under.split(['/', '\\']).filter(|part| !part.is_empty()) {
+            folder.push(part);
+        }
+        if is_dir(&folder) {
+            return WorkingDirectory {
+                path: Some(folder),
+                fell_back: false,
+            };
+        }
+        return WorkingDirectory {
+            path: at_home(),
+            fell_back: true,
+        };
+    }
+    working_directory(asked, home, is_dir)
+}
+
 /* ------------------------------------------------------------------ *
  * The shell
  * ------------------------------------------------------------------ */
@@ -264,6 +352,59 @@ pub struct Launch {
     pub program: PathBuf,
     /// Everything after it.
     pub args: Vec<String>,
+    /// Variables set for it on top of the shell's own environment (N-WP26).
+    pub env: Vec<(String, String)>,
+}
+
+/// Quote a command for PowerShell's `&` operator: one single-quoted string, with every
+/// character PowerShell reads as a single quote doubled — the typographic ones included,
+/// which it accepts as delimiters too.
+fn powershell_quoted(command: &str) -> String {
+    let mut out = String::with_capacity(command.len() + 2);
+    out.push('\'');
+    for c in command.chars() {
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}') {
+            out.push(c);
+        }
+        out.push(c);
+    }
+    out.push('\'');
+    out
+}
+
+/// A shell that runs `command` first and **stays** when it exits (N-WP26's switches).
+///
+/// The agent is the shell's first command, not the terminal's program: when `claude` or
+/// `codex` ends — or is not installed, which the shell then says in its own words — the
+/// person is left at a prompt in the same folder rather than at a closed pane. The command
+/// is a fixed name from [`crate::views::Agent::command`] and never text from a page.
+///
+/// * PowerShell 7 and Windows PowerShell: `-NoExit -Command & '<command>'`, resolved the
+///   way the person typing it would have it resolved — and PowerShell does not look in the
+///   current folder, so a `claude.cmd` sitting in a project cannot stand in for the real one.
+/// * `cmd`: `/K <command>`, with `NoDefaultCurrentDirectoryInExePath` set, because `cmd`
+///   *does* look in the current folder first, and the current folder is the project's.
+#[must_use]
+pub fn with_agent(shell: Launch, command: &str) -> Launch {
+    let mut launch = shell;
+    match launch.kind {
+        ShellKind::Pwsh | ShellKind::WindowsPowerShell => {
+            launch.args.push("-NoExit".to_owned());
+            launch.args.push("-Command".to_owned());
+            launch
+                .args
+                .push(format!("& {}", powershell_quoted(command)));
+        }
+        ShellKind::Cmd => {
+            launch.args.push("/K".to_owned());
+            launch.args.push(command.to_owned());
+            launch.env.push((
+                "NoDefaultCurrentDirectoryInExePath".to_owned(),
+                "1".to_owned(),
+            ));
+        }
+    }
+    launch
 }
 
 /// The shell a terminal runs on Windows: `pwsh` when it is installed, else Windows
@@ -294,6 +435,7 @@ pub fn windows_shell(
         kind: ShellKind::Pwsh,
         program,
         args: vec!["-NoLogo".to_owned()],
+        env: Vec::new(),
     };
 
     if let Some(path_var) = path_var {
@@ -325,6 +467,7 @@ pub fn windows_shell(
             kind: ShellKind::WindowsPowerShell,
             program: windows_powershell,
             args: vec!["-NoLogo".to_owned()],
+            env: Vec::new(),
         });
     }
     let cmd = system32.join("cmd.exe");
@@ -332,6 +475,7 @@ pub fn windows_shell(
         kind: ShellKind::Cmd,
         program: cmd,
         args: Vec::new(),
+        env: Vec::new(),
     })
 }
 
@@ -703,6 +847,166 @@ mod tests {
         let home = absolute(&["gone"]);
         assert_eq!(working_directory("", Some(&home), &is_dir).path, None);
         assert_eq!(working_directory("", None, &is_dir).path, None);
+    }
+
+    /* ---- a canvas tab's folder (N-WP26) ------------------------------ */
+
+    #[test]
+    fn a_tilde_root_is_the_home_folder_and_what_follows_it_whichever_separator() {
+        let home = absolute(&["Users", "someone"]);
+        let project = home.join("work").join("pane folder ü");
+        let dirs = [home.clone(), project.clone()];
+        let is_dir = |path: &Path| dirs.iter().any(|dir| dir == path);
+
+        for root in [
+            r"~\work\pane folder ü",
+            "~/work/pane folder ü",
+            r"~\work\\pane folder ü\",
+            "  ~/work/pane folder ü  ",
+        ] {
+            let chosen = tab_folder(root, Some(&home), &is_dir);
+            assert_eq!(chosen.path.as_deref(), Some(project.as_path()), "{root:?}");
+            assert!(!chosen.fell_back, "{root:?}");
+        }
+        for root in ["~", r"~\", "~/"] {
+            let chosen = tab_folder(root, Some(&home), &is_dir);
+            assert_eq!(chosen.path.as_deref(), Some(home.as_path()), "{root:?}");
+            assert!(!chosen.fell_back, "{root:?}");
+        }
+    }
+
+    #[test]
+    fn a_cut_a_masked_a_missing_or_a_relative_root_opens_at_home_and_says_so() {
+        let home = absolute(&["Users", "someone"]);
+        let project = home.join("work").join("nazar");
+        let dirs = [home.clone(), project.clone()];
+        let is_dir = |path: &Path| dirs.iter().any(|dir| dir == path);
+
+        for root in [
+            // Cut at 80 characters by the server: whatever followed is gone.
+            r"~\work\nazar\a-folder-whose-name-was-long-enough-to-be-cut-by-the-server…",
+            // Even when what is left would name a folder that exists.
+            r"~\work\nazar…",
+            r"~\work\[redacted]\nazar",
+            r"~\work\no such folder",
+            "~someone-else/work",
+            r"work\nazar",
+            "..",
+        ] {
+            let chosen = tab_folder(root, Some(&home), &is_dir);
+            assert_eq!(chosen.path.as_deref(), Some(home.as_path()), "{root:?}");
+            assert!(chosen.fell_back, "{root:?}");
+        }
+        let missing = absolute(&["no", "such", "folder"]);
+        let chosen = tab_folder(&missing.to_string_lossy(), Some(&home), &is_dir);
+        assert!(chosen.fell_back);
+        assert_eq!(chosen.path.as_deref(), Some(home.as_path()));
+    }
+
+    #[test]
+    fn a_network_or_device_root_is_never_looked_at() {
+        let home = absolute(&["Users", "someone"]);
+        let looked = std::cell::RefCell::new(Vec::<PathBuf>::new());
+        let is_dir = |path: &Path| {
+            looked.borrow_mut().push(path.to_path_buf());
+            path == home.as_path()
+        };
+        for root in [
+            r"\\server\share\proj",
+            "//server/share/proj",
+            r"\\?\C:\proj",
+            r"\\.\pipe\x",
+            r"\/server\share",
+        ] {
+            looked.borrow_mut().clear();
+            let chosen = tab_folder(root, Some(&home), &is_dir);
+            assert!(chosen.fell_back, "{root:?}");
+            assert_eq!(chosen.path.as_deref(), Some(home.as_path()), "{root:?}");
+            assert!(
+                looked.borrow().iter().all(|path| path == &home),
+                "{root:?} was looked at: {:?}",
+                looked.borrow()
+            );
+        }
+    }
+
+    #[test]
+    fn an_absolute_root_that_exists_is_used_as_it_is() {
+        let home = absolute(&["Users", "someone"]);
+        let elsewhere = absolute(&["src", "nazar"]);
+        let dirs = [home.clone(), elsewhere.clone()];
+        let is_dir = |path: &Path| dirs.iter().any(|dir| dir == path);
+        let chosen = tab_folder(&elsewhere.to_string_lossy(), Some(&home), &is_dir);
+        assert_eq!(chosen.path.as_deref(), Some(elsewhere.as_path()));
+        assert!(!chosen.fell_back);
+    }
+
+    #[test]
+    fn no_root_is_home_and_not_a_fall_back() {
+        let home = absolute(&["Users", "someone"]);
+        let is_dir = |path: &Path| path == home.as_path();
+        for root in ["", "   "] {
+            let chosen = tab_folder(root, Some(&home), &is_dir);
+            assert_eq!(chosen.path.as_deref(), Some(home.as_path()));
+            assert!(!chosen.fell_back);
+        }
+        let nowhere = tab_folder("~/work", None, &is_dir);
+        assert_eq!(nowhere.path, None);
+        assert!(nowhere.fell_back, "a tilde with no home to put under it");
+    }
+
+    /* ---- an agent before the shell (N-WP26) --------------------------- */
+
+    fn shell(kind: ShellKind) -> Launch {
+        Launch {
+            kind,
+            program: absolute(&["shell.exe"]),
+            args: if kind == ShellKind::Cmd {
+                Vec::new()
+            } else {
+                vec!["-NoLogo".to_owned()]
+            },
+            env: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_powershell_runs_the_agent_first_and_stays_when_it_exits() {
+        for kind in [ShellKind::Pwsh, ShellKind::WindowsPowerShell] {
+            let launch = with_agent(shell(kind), "claude");
+            assert_eq!(
+                launch.program,
+                absolute(&["shell.exe"]),
+                "the shell is still the program"
+            );
+            assert_eq!(
+                launch.args,
+                ["-NoLogo", "-NoExit", "-Command", "& 'claude'"]
+            );
+            assert!(launch.env.is_empty());
+        }
+    }
+
+    #[test]
+    fn cmd_runs_the_agent_with_k_and_never_from_the_current_folder() {
+        let launch = with_agent(shell(ShellKind::Cmd), "codex");
+        assert_eq!(launch.args, ["/K", "codex"]);
+        assert_eq!(
+            launch.env,
+            [(
+                "NoDefaultCurrentDirectoryInExePath".to_owned(),
+                "1".to_owned()
+            )]
+        );
+    }
+
+    #[test]
+    fn a_command_with_quotes_in_it_stays_one_powershell_string() {
+        let launch = with_agent(shell(ShellKind::Pwsh), "C:\\it's here\\a\u{2019}b.cmd");
+        assert_eq!(
+            launch.args.last().map(String::as_str),
+            Some("& 'C:\\it''s here\\a\u{2019}\u{2019}b.cmd'")
+        );
     }
 
     /* ---- the shell ---------------------------------------------------- */
