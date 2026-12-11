@@ -40,7 +40,10 @@
 //! `panes.rs`). It is the first thing in this application that launches a process the user
 //! asked for, so on Windows it has a switch of its own in the canvas's settings, **off on
 //! install** (`switches.rs`), and with it off nothing of the module exists. Two more
-//! switches, also off on install, start `claude` or `codex` in every new terminal. A debug
+//! switches, also off on install, start `claude` or `codex` in every new terminal. Since
+//! N-WP27 a session's card and the pane it runs in are linked (`links.rs`): the pane wears
+//! the card's name and state, and the jump shows a linked pane instead of raising a window.
+//! A debug
 //! build's `--panes` and `--panes-alone` turn the module on for one run without writing
 //! anything, for the acceptance scripts; a release build ignores both.
 
@@ -64,6 +67,9 @@ mod icon;
 // caller is absent — Windows, where clippy runs with `-D warnings`, still sees all of it.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod jump;
+// N-WP27: card and pane, linked. Off Windows no pane exists, so nothing is ever linked.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod links;
 mod node;
 mod panes;
 mod server;
@@ -208,6 +214,8 @@ fn main() {
             switches::get_panes,
             switches::set_panes,
             switches::set_tabs,
+            links::set_sessions,
+            links::show_in_panes,
             panes::pane_open,
             panes::pane_write,
             panes::pane_write_bytes,
@@ -232,6 +240,8 @@ fn main() {
             // have their state; without the page there is no webview they are granted to.
             app.manage(panes::Terminals::default());
             app.manage(switches::Switches::new(runtime));
+            // N-WP27: the links, in memory only; its worker starts with the module.
+            app.manage(links::Linker::default());
 
             // The window used to come from `tauri.conf.json` by itself; it is declared there
             // still, with `"create": false`, and built here so that its webviews can carry

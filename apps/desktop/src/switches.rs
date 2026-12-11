@@ -3,7 +3,8 @@
 //! ```text
 //!   canvas ── get_panes / set_panes {enabled?, agent?, view?} ──▶ PanesState
 //!          ── set_tabs {active, tabs: [{id, name, kind, root}]}  (redacted roots, as drawn)
-//!   panes  ── pane_context ──▶ {view, agent, debug, active, tabs: [{id, name, kind, fellBack}]}
+//!   panes  ── pane_context ──▶ {view, agent, debug, active, tabs: [{id, name, kind, fellBack}],
+//!                               links, reveal}                    (N-WP27, `links.rs`)
 //!          ── pane_set_view {view}
 //!   shell  ── "panes-changed" (no payload) ──▶ both pages, which then ask again
 //! ```
@@ -260,8 +261,8 @@ fn state(app: &AppHandle, refused: Option<&'static str>) -> PanesState {
 }
 
 /// The second lock, as `panes.rs` has one: these commands answer the canvas's webview and
-/// no other, whatever a capability file says.
-fn from_canvas(webview: &Webview) -> Result<(), String> {
+/// no other, whatever a capability file says. N-WP27's two (`links.rs`) use it too.
+pub(crate) fn from_canvas(webview: &Webview) -> Result<(), String> {
     if webview.label() == CANVAS {
         Ok(())
     } else {
@@ -364,9 +365,46 @@ pub fn change(
         // A terminal that started opening between the count and the close has no page
         // left to show it; it goes with the page, as a reload's terminals do.
         crate::panes::close_all(app);
+        // N-WP27: what the canvas told the shell about its sessions is forgotten with it.
+        crate::links::forget(app);
     }
     notify(app);
     Ok(state(app, refused))
+}
+
+/// N-WP27: make the grid visible for *show this pane*. From the canvas-only view the window
+/// goes to the split view **for this run and without writing it**: the stored view is the
+/// person's choice, a jump is not one, and the next start opens as they left it. The two
+/// pages are told, so both view controls show what is on screen. Answers whether the view
+/// changed; with the grid already shown, nothing moves.
+pub fn show_grid(app: &AppHandle) -> Result<bool, String> {
+    if !SUPPORTED {
+        return Ok(false);
+    }
+    let switches = app.state::<Switches>();
+    let _gate = switches
+        .gate
+        .lock()
+        .map_err(|_| "the terminals' settings are locked".to_owned())?;
+    let before = switches.runtime();
+    if !before.enabled || before.view != PaneView::Canvas {
+        return Ok(false);
+    }
+    let shown = Runtime {
+        view: PaneView::Split,
+        ..before
+    };
+    if let Ok(mut slot) = switches.runtime.lock() {
+        *slot = shown;
+    }
+    if let Err(error) = crate::webviews::show_view(app, shown.view) {
+        if let Ok(mut slot) = switches.runtime.lock() {
+            *slot = before;
+        }
+        return Err(error.to_string());
+    }
+    notify(app);
+    Ok(true)
 }
 
 /// Tell both pages that something changed; each asks again with its own command.
@@ -490,6 +528,11 @@ pub struct PaneContext {
     debug: bool,
     active: String,
     tabs: Vec<TabOut>,
+    /// N-WP27: each linked pane's session — the card's name, its provider, its state and how
+    /// many are linked — by terminal id. Never a session id, a pid or a folder.
+    links: Vec<crate::links::PaneLinkOut>,
+    /// N-WP27: the pane the canvas last asked to be shown, with a serial the page compares.
+    reveal: Option<crate::links::Reveal>,
 }
 
 fn home(app: &AppHandle) -> Option<std::path::PathBuf> {
@@ -505,7 +548,10 @@ pub fn context(app: &AppHandle) -> PaneContext {
         .map(|tabs| tabs.clone())
         .unwrap_or_default();
     let home = home(app);
+    let (links, reveal) = crate::links::for_page(app);
     PaneContext {
+        links,
+        reveal,
         view: switches.runtime().view.as_str(),
         agent: settings(app).agent.as_str(),
         debug: cfg!(debug_assertions),

@@ -65,7 +65,7 @@
 use nazar_shell::panes::canvas_may_navigate;
 use tauri::Url;
 
-pub use platform::{build, canvas, close_panes, main_window, open_panes, show_view};
+pub use platform::{build, canvas, close_panes, focus_panes, main_window, open_panes, show_view};
 
 /// The label of the window in `tauri.conf.json`, and of the window on Windows.
 pub const MAIN_WINDOW: &str = "main";
@@ -297,6 +297,24 @@ mod platform {
         }
     }
 
+    /// N-WP27, *show this pane*: the keyboard to the grid, so the page can put it in the
+    /// pane's terminal — again only while the window has it, so a jump never takes the
+    /// foreground from another application.
+    pub fn focus_panes(app: &AppHandle) {
+        let focused = main_window(app)
+            .and_then(|window| window.is_focused().ok())
+            .unwrap_or(false);
+        if !focused {
+            return;
+        }
+        if let Some(panes) = app.get_webview(PANES) {
+            let _ = panes.set_focus();
+            if let Some(switches) = app.try_state::<Switches>() {
+                switches.focused(Pane::Panes);
+            }
+        }
+    }
+
     /// After a view change: move the keyboard to the view now shown — but only when the
     /// window already has it. A switch from a hidden window, or from another application's
     /// foreground, must not take the foreground; the next `Focused(true)` gives it then.
@@ -393,4 +411,7 @@ mod platform {
     pub fn show_view(_app: &AppHandle, _view: PaneView) -> tauri::Result<()> {
         Ok(())
     }
+
+    /// Never called here: no pane is ever linked off Windows.
+    pub fn focus_panes(_app: &AppHandle) {}
 }

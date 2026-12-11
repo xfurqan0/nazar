@@ -57,7 +57,7 @@ use tauri::{AppHandle, Manager, State, Webview};
 use crate::switches;
 use crate::webviews::PANES;
 
-pub use platform::Terminals;
+pub use platform::{Terminals, process_created_ms, process_snapshot};
 
 /// The second lock: a command that arrived from any webview but the panes page is refused
 /// here even if a capability file was edited to let it through.
@@ -118,6 +118,8 @@ pub async fn pane_open(
     };
     let agent = switches::agent_command(&app);
     let id = terminals.open(&app, &folder, agent.as_deref(), cols, rows, channel)?;
+    // N-WP27: a new shell can be what a known session runs under.
+    crate::links::poke(&app);
     Ok(Opened {
         id,
         fell_back: folder.fell_back,
@@ -197,12 +199,16 @@ pub async fn pane_resize(
 /// Close a terminal: its shell and everything the shell started end.
 #[tauri::command]
 pub async fn pane_close(
+    app: AppHandle,
     webview: Webview,
     terminals: State<'_, Terminals>,
     id: u32,
 ) -> Result<(), String> {
     from_panes(&webview)?;
-    terminals.close(id)
+    let closed = terminals.close(id);
+    // N-WP27: whatever ran in it is linked to nothing now.
+    crate::links::poke(&app);
+    closed
 }
 
 /// End every terminal: the panes page reloaded, or the shell is quitting.
@@ -211,6 +217,7 @@ pub fn close_all(app: &AppHandle) {
     if let Some(terminals) = app.try_state::<Terminals>() {
         terminals.close_all();
     }
+    crate::links::poke(app);
 }
 
 /// End every terminal and every process any of them started, before the process exits.
@@ -241,6 +248,7 @@ mod platform {
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::Instant;
 
+    use nazar_shell::link::{PaneShell, filetime_to_unix_ms};
     use nazar_shell::panes::{
         ACK_WINDOW, Credit, FRAME, Pacer, READ_BUFFER, TerminalTable, WorkingDirectory, pty_size,
         windows_shell, with_agent,
@@ -295,6 +303,10 @@ mod platform {
         /// The reader's credit (N-WP25): what it has read that the page has not parsed.
         flow: Arc<Flow>,
         id: u32,
+        /// N-WP27: the shell as it was spawned — its pid, its creation time and the folder
+        /// it was opened in — which is what a session is linked to (`links.rs`). The
+        /// creation time is what tells this shell from a later process given its pid.
+        shell: Option<PaneShell>,
     }
 
     /// One terminal's back-pressure: the credit, and the reader waiting on it.
@@ -393,9 +405,20 @@ mod platform {
             self.table.lock().map(|table| table.len()).unwrap_or(0)
         }
 
+        /// N-WP27: every open terminal's shell, for the link (`links.rs`).
+        pub fn shells(&self) -> Vec<PaneShell> {
+            let Ok(table) = self.table.lock() else {
+                return Vec::new();
+            };
+            table
+                .open()
+                .filter_map(|(_, terminal)| terminal.shell.clone())
+                .collect()
+        }
+
         pub fn open(
             &self,
-            _app: &AppHandle,
+            app: &AppHandle,
             folder: &WorkingDirectory,
             agent: Option<&str>,
             cols: u16,
@@ -404,7 +427,7 @@ mod platform {
         ) -> Result<u32, String> {
             let (cols, rows) = pty_size(cols, rows)?;
             let id = self.table.lock().map_err(err)?.reserve().map_err(err)?;
-            match self.spawn(id, folder, agent, cols, rows, channel) {
+            match self.spawn(app, id, folder, agent, cols, rows, channel) {
                 Ok(terminal) => {
                     let refused = self.table.lock().map_err(err)?.fill(id, terminal);
                     if let Err(terminal) = refused {
@@ -424,8 +447,10 @@ mod platform {
             }
         }
 
+        #[allow(clippy::too_many_arguments)]
         fn spawn(
             &self,
+            app: &AppHandle,
             id: u32,
             folder: &WorkingDirectory,
             agent: Option<&str>,
@@ -485,8 +510,8 @@ mod platform {
 
             let mut child = pair.slave.spawn_command(command).map_err(err)?;
             let spawned = Instant::now();
-            let tree = match self.confine(child.as_ref(), spawned) {
-                Ok(tree) => tree,
+            let (tree, born) = match self.confine(child.as_ref(), spawned) {
+                Ok(confined) => confined,
                 Err(error) => {
                     // A terminal that cannot be put in the job could outlive the shell, and
                     // that is the one thing this module promises it will not do. So it is
@@ -503,6 +528,17 @@ mod platform {
             let writer = pair.master.take_writer().map_err(err)?;
             let killer = child.clone_killer();
             let flow = Flow::new();
+            // N-WP27: what a session is linked to. A shell whose creation time could not be
+            // read is never linked, rather than linked on a pid alone.
+            let shell = match (child.process_id(), born.and_then(filetime_to_unix_ms)) {
+                (Some(pid), Some(created_ms)) => Some(PaneShell {
+                    terminal: id,
+                    pid,
+                    created_ms,
+                    folder: folder.path.clone(),
+                }),
+                _ => None,
+            };
             let terminal = Arc::new(Terminal {
                 master: Mutex::new(Some(pair.master)),
                 writer: Mutex::new(writer),
@@ -510,6 +546,7 @@ mod platform {
                 tree,
                 flow: Arc::clone(&flow),
                 id,
+                shell,
             });
 
             let exit = Arc::new(Mutex::new(None::<u32>));
@@ -523,6 +560,7 @@ mod platform {
             // pane is still what ends whatever the shell left running in its job.
             {
                 let terminal = Arc::clone(&terminal);
+                let app = app.clone();
                 std::thread::Builder::new()
                     .name(format!("nazar-pane-{id}-wait"))
                     .spawn(move || {
@@ -532,6 +570,8 @@ mod platform {
                         }
                         let master = terminal.master.lock().ok().and_then(|mut slot| slot.take());
                         drop(master);
+                        // N-WP27: a shell that exited links nothing any more.
+                        crate::links::poke(&app);
                     })
                     .map_err(err)?;
             }
@@ -559,11 +599,12 @@ mod platform {
         /// pane terminates — a shell's tree includes processes whose parent has exited (a
         /// `start /b`, a `Start-Process`), which no walk of parent ids can find, but which
         /// are in the job all the same.
+        /// Answers the shell's own job and its creation time, as `GetProcessTimes` gives it.
         fn confine(
             &self,
             child: &(dyn portable_pty::Child + Send + Sync),
             spawned: Instant,
-        ) -> Result<Job, String> {
+        ) -> Result<(Job, Option<u64>), String> {
             // `as_raw_handle` is the handle `CreateProcessW` returned, so nothing is opened
             // by a pid that could have been reused in between.
             let handle = child
@@ -582,7 +623,8 @@ mod platform {
             let gap = spawned.elapsed();
 
             let mut swept = 0usize;
-            if let (Some(root), Some(born)) = (child.process_id(), created(process)) {
+            let shell_born = created(process);
+            if let (Some(root), Some(born)) = (child.process_id(), shell_born) {
                 for row in descendants(&snapshot(), root) {
                     if confine_stray(row.pid, born, shared, &tree) {
                         swept += 1;
@@ -596,7 +638,7 @@ mod platform {
                     gap.as_micros()
                 );
             }
-            Ok(tree)
+            Ok((tree, shell_born))
         }
 
         pub fn write(&self, id: u32, data: &[u8]) -> Result<(), String> {
@@ -872,6 +914,25 @@ mod platform {
         Some((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
     }
 
+    /// N-WP27: the machine's processes, for the link (`links.rs`).
+    pub fn process_snapshot() -> ProcessTable {
+        snapshot()
+    }
+
+    /// N-WP27: a process's creation time in milliseconds since 1970, opened by pid with the
+    /// least access there is, or `None` when it is gone or cannot be asked. The link
+    /// compares it with what it recorded or was told, which is what keeps a reused pid from
+    /// linking anything.
+    pub fn process_created_ms(pid: u32) -> Option<u64> {
+        // SAFETY: the handle is opened, read and closed here.
+        unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+            let born = created(process);
+            let _ = CloseHandle(process);
+            born.and_then(filetime_to_unix_ms)
+        }
+    }
+
     /// Every process on the machine, as one picture — the same snapshot `jump.rs` takes.
     fn snapshot() -> ProcessTable {
         let mut rows = Vec::new();
@@ -921,12 +982,24 @@ mod platform {
 
 #[cfg(not(windows))]
 mod platform {
+    use nazar_shell::link::PaneShell;
     use nazar_shell::panes::WorkingDirectory;
+    use nazar_shell::proc::ProcessTable;
     use tauri::AppHandle;
     use tauri::ipc::{Channel, InvokeResponseBody};
 
     /// The sentence every command answers with until N-WP29.
     const NOT_YET: &str = "terminals are not available on this platform yet";
+
+    /// No terminals, so nothing to link: an empty table.
+    pub fn process_snapshot() -> ProcessTable {
+        ProcessTable::default()
+    }
+
+    /// Never asked here: there is no pane shell to compare with.
+    pub fn process_created_ms(_pid: u32) -> Option<u64> {
+        None
+    }
 
     /// The stub: no table, no job, nothing spawned.
     #[derive(Default)]
@@ -935,6 +1008,10 @@ mod platform {
     impl Terminals {
         pub fn count(&self) -> usize {
             0
+        }
+
+        pub fn shells(&self) -> Vec<PaneShell> {
+            Vec::new()
         }
 
         pub fn open(

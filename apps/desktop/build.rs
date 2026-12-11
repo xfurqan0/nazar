@@ -65,6 +65,12 @@ fn main() {
             "get_panes",
             "set_panes",
             "set_tabs",
+            // N-WP27: the canvas's live, local sessions — data the link is computed from —
+            // and *show this pane*, which makes the grid show and focus the pane a session
+            // it names runs in. Neither opens, feeds, reads, resizes or closes a terminal,
+            // and the canvas never learns a terminal's id (`links.rs`).
+            "set_sessions",
+            "show_in_panes",
             // N-WP24: the panes page's, on the application's own origin and only in the
             // webview labelled `panes` (`capabilities/panes.json`). Every one of them
             // starts, feeds or ends a process, which is why no other capability may name
