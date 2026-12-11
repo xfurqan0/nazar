@@ -2,10 +2,11 @@
 //! close it — and nothing it starts outlives the shell.
 //!
 //! ```text
-//!   panes page ── pane_open {cwd, cols, rows, channel} ──▶ id
+//!   panes page ── pane_open {tab, cols, rows, channel} ──▶ {id, fellBack}
 //!              ── pane_write {id, data} / pane_write_bytes {id, data: [u8]}
 //!              ── pane_resize {id, cols, rows} / pane_close {id}
 //!              ── pane_ack {id, bytes}                       (N-WP25: parsed by xterm.js)
+//!              ── pane_context / pane_set_view {view}        (N-WP26: the tabs, the view)
 //!
 //!   ConPTY ──read 64 KiB──▶ reader thread ──▶ buffer ──▶ sender thread ──Raw──▶ Channel
 //!            ▲ waits while ACK_WINDOW is unacknowledged   (at most one send per FRAME while busy)
@@ -46,10 +47,14 @@
 //! measured. Everywhere else every command answers with a sentence and spawns nothing;
 //! N-WP29 is the port.
 
+use nazar_shell::panes::working_directory;
+use nazar_shell::views::PaneView;
+use serde::Serialize;
 use serde_json::json;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Manager, State, Webview};
 
+use crate::switches;
 use crate::webviews::PANES;
 
 pub use platform::Terminals;
@@ -67,20 +72,76 @@ fn from_panes(webview: &Webview) -> Result<(), String> {
     }
 }
 
-/// Open a terminal in `cwd` at `cols` × `rows`, streaming its output to `channel`.
-/// Answers with its id. A `cwd` that is not an existing absolute folder opens at home.
+/// What `pane_open` answers.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Opened {
+    /// The terminal's id.
+    id: u32,
+    /// True when the tab's folder could not be found and the terminal opened at home.
+    fell_back: bool,
+}
+
+/// Open a terminal for canvas tab `tab` at `cols` × `rows`, streaming its output to
+/// `channel`, and answer with its id.
+///
+/// **The shell decides the folder (N-WP26)**: a project tab's, from the root the canvas
+/// told it (`switches.rs`), or home for All, a manual tab, a tab nobody told it about and a
+/// root that does not lead to a folder — and the answer says when it fell back. The page
+/// names a tab, never a folder. `cwd` is a **debug build's** way to name one anyway, kept for
+/// N-WP24's acceptance; a release build refuses it.
+///
+/// And the agent switches: with `claude` or `codex` on, the shell starts that program first.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn pane_open(
     app: AppHandle,
     webview: Webview,
     terminals: State<'_, Terminals>,
-    cwd: String,
+    tab: Option<String>,
+    cwd: Option<String>,
     cols: u16,
     rows: u16,
     channel: Channel<InvokeResponseBody>,
-) -> Result<u32, String> {
+) -> Result<Opened, String> {
     from_panes(&webview)?;
-    terminals.open(&app, &cwd, cols, rows, channel)
+    let folder = match cwd {
+        Some(cwd) if cfg!(debug_assertions) => working_directory(
+            &cwd,
+            app.path().home_dir().ok().as_deref(),
+            &std::path::Path::is_dir,
+        ),
+        Some(_) => {
+            return Err("a terminal opens in its tab's folder, which the shell decides".into());
+        }
+        None => switches::folder_for(&app, tab.as_deref()),
+    };
+    let agent = switches::agent_command(&app);
+    let id = terminals.open(&app, &folder, agent.as_deref(), cols, rows, channel)?;
+    Ok(Opened {
+        id,
+        fell_back: folder.fell_back,
+    })
+}
+
+/// N-WP26: the tabs, the view and the agent switch, as the panes page draws them.
+#[tauri::command]
+pub fn pane_context(app: AppHandle, webview: Webview) -> Result<switches::PaneContext, String> {
+    from_panes(&webview)?;
+    Ok(switches::context(&app))
+}
+
+/// N-WP26: the grid page's own view control.
+#[tauri::command]
+pub async fn pane_set_view(
+    app: AppHandle,
+    webview: Webview,
+    view: String,
+) -> Result<switches::PaneContext, String> {
+    from_panes(&webview)?;
+    let view = PaneView::parse(&view).ok_or_else(|| format!("no view {view:?}"))?;
+    switches::change(&app, None, None, Some(view))?;
+    Ok(switches::context(&app))
 }
 
 /// Type into a terminal: keys, a paste, or the terminal's answer to a query.
@@ -181,13 +242,13 @@ mod platform {
     use std::time::Instant;
 
     use nazar_shell::panes::{
-        ACK_WINDOW, Credit, FRAME, Pacer, READ_BUFFER, TerminalTable, pty_size, windows_shell,
-        working_directory,
+        ACK_WINDOW, Credit, FRAME, Pacer, READ_BUFFER, TerminalTable, WorkingDirectory, pty_size,
+        windows_shell, with_agent,
     };
     use nazar_shell::proc::{ProcessRow, ProcessTable, descendants};
     use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
+    use tauri::AppHandle;
     use tauri::ipc::{Channel, InvokeResponseBody};
-    use tauri::{AppHandle, Manager};
     use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
     use windows::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
@@ -327,17 +388,23 @@ mod platform {
     }
 
     impl Terminals {
+        /// Terminals open or opening — what the module's switch asks before it goes off.
+        pub fn count(&self) -> usize {
+            self.table.lock().map(|table| table.len()).unwrap_or(0)
+        }
+
         pub fn open(
             &self,
-            app: &AppHandle,
-            cwd: &str,
+            _app: &AppHandle,
+            folder: &WorkingDirectory,
+            agent: Option<&str>,
             cols: u16,
             rows: u16,
             channel: Channel<InvokeResponseBody>,
         ) -> Result<u32, String> {
             let (cols, rows) = pty_size(cols, rows)?;
             let id = self.table.lock().map_err(err)?.reserve().map_err(err)?;
-            match self.spawn(app, id, cwd, cols, rows, channel) {
+            match self.spawn(id, folder, agent, cols, rows, channel) {
                 Ok(terminal) => {
                     let refused = self.table.lock().map_err(err)?.fill(id, terminal);
                     if let Err(terminal) = refused {
@@ -359,19 +426,21 @@ mod platform {
 
         fn spawn(
             &self,
-            app: &AppHandle,
             id: u32,
-            cwd: &str,
+            folder: &WorkingDirectory,
+            agent: Option<&str>,
             cols: u16,
             rows: u16,
             channel: Channel<InvokeResponseBody>,
         ) -> Result<Arc<Terminal>, String> {
-            let home = app.path().home_dir().ok();
-            let folder = working_directory(cwd, home.as_deref(), &Path::is_dir);
             if folder.fell_back {
-                eprintln!("nazar-desktop: terminal {id}: {cwd:?} is not a folder; opening at home");
+                // The folder itself is not printed: a debug console is still a place a
+                // path can be copied from into a bug report.
+                eprintln!(
+                    "nazar-desktop: terminal {id}: its folder was not found; opening at home"
+                );
             }
-            let launch = windows_shell(
+            let shell = windows_shell(
                 std::env::var_os("PATH").as_deref(),
                 std::env::var_os("ProgramFiles")
                     .map(PathBuf::from)
@@ -380,6 +449,22 @@ mod platform {
                 &Path::is_file,
             )
             .ok_or("no shell was found: not even cmd.exe in System32")?;
+            // N-WP26: a switched-on agent is the shell's first command; with none, the shell
+            // and nothing else.
+            let launch = match agent {
+                Some(command) => with_agent(shell, command),
+                None => shell,
+            };
+            if cfg!(debug_assertions) {
+                eprintln!(
+                    "nazar-desktop: terminal {id} starts {}",
+                    if agent.is_some() {
+                        "a shell and an agent"
+                    } else {
+                        "a shell"
+                    }
+                );
+            }
 
             let pair = native_pty_system()
                 .openpty(PtySize {
@@ -391,6 +476,9 @@ mod platform {
                 .map_err(err)?;
             let mut command = CommandBuilder::new(&launch.program);
             command.args(&launch.args);
+            for (key, value) in &launch.env {
+                command.env(key, value);
+            }
             if let Some(path) = &folder.path {
                 command.cwd(path);
             }
@@ -833,6 +921,7 @@ mod platform {
 
 #[cfg(not(windows))]
 mod platform {
+    use nazar_shell::panes::WorkingDirectory;
     use tauri::AppHandle;
     use tauri::ipc::{Channel, InvokeResponseBody};
 
@@ -844,10 +933,15 @@ mod platform {
     pub struct Terminals;
 
     impl Terminals {
+        pub fn count(&self) -> usize {
+            0
+        }
+
         pub fn open(
             &self,
             _app: &AppHandle,
-            _cwd: &str,
+            _folder: &WorkingDirectory,
+            _agent: Option<&str>,
             _cols: u16,
             _rows: u16,
             _channel: Channel<InvokeResponseBody>,
@@ -887,17 +981,33 @@ mod tests {
 
     use serde_json::Value;
 
-    /// The six commands, as `build.rs` declares them, `main.rs` registers them and
-    /// `capabilities/panes.json` grants them. N-WP25 added the last two: the bytes path for
-    /// xterm.js's mouse reports, and the acknowledgement the reader's credit waits on.
-    const COMMANDS: [&str; 6] = [
+    /// The eight commands, as `build.rs` declares them, `main.rs` registers them and
+    /// `capabilities/panes.json` grants them. N-WP25 added the bytes path for xterm.js's
+    /// mouse reports and the acknowledgement the reader's credit waits on; N-WP26 the page's
+    /// context — its tabs and the view — and its own view control.
+    const COMMANDS: [&str; 8] = [
         "pane_open",
         "pane_write",
         "pane_resize",
         "pane_close",
         "pane_write_bytes",
         "pane_ack",
+        "pane_context",
+        "pane_set_view",
     ];
+
+    /// Every TypeScript file of the grid page, as one text.
+    fn page_sources() -> String {
+        let dir = crate_file(&["..", "..", "packages", "panes", "web"]);
+        let mut all = String::new();
+        for entry in std::fs::read_dir(&dir).expect("packages/panes/web") {
+            let path = entry.expect("a directory entry").path();
+            if path.extension().and_then(|e| e.to_str()) == Some("ts") {
+                all.push_str(&std::fs::read_to_string(&path).expect("readable"));
+            }
+        }
+        all
+    }
 
     /// The permission a pane command is granted by, as `tauri-build` names it.
     fn permission(command: &str) -> String {
@@ -1103,15 +1213,7 @@ mod tests {
     fn the_page_calls_every_pane_command_by_the_name_it_is_granted_under() {
         // A command renamed on one side and not the other compiles, starts, and fails on
         // the first call with "not allowed" — exactly the failure build.rs describes.
-        let page = std::fs::read_to_string(crate_file(&[
-            "..",
-            "..",
-            "packages",
-            "panes",
-            "web",
-            "terminal.ts",
-        ]))
-        .expect("packages/panes/web/terminal.ts");
+        let page = page_sources();
         for command in COMMANDS {
             assert!(
                 page.contains(&format!("'{command}'")),

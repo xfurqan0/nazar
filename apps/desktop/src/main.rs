@@ -25,8 +25,9 @@
 //! check in [`node`] is the whole contingency, and when it fails the window says what is
 //! missing instead of staying empty. `README.md` makes the same argument to the reader.
 //!
-//! **What it writes.** One file, `%APPDATA%\nazar\desktop.json`, holding two settings: the
-//! start-with-Windows switch, and the loopback port the canvas is served on. The promise
+//! **What it writes.** One file, `%APPDATA%\nazar\desktop.json`, holding the shell's own
+//! settings: the start-with-Windows switch, the loopback port the canvas is served on, and
+//! the switches the settings panel offers (`config.rs` lists them). The promise
 //! that Nazar writes nothing is about *your* machine's Claude Code data — no hooks, no
 //! settings edits, no copies of transcripts — and `test/no-writes.test.ts` still gates the
 //! whole of the shipped JavaScript. A desktop application that could not remember whether
@@ -34,11 +35,14 @@
 //! your canvas every launch was a worse application, which is what the port is for
 //! (N-WP9; `config.rs` has the reasoning).
 //!
-//! **What it can start (N-WP24).** The panes module (`docs/PANES.md`) opens real terminals
-//! beside the canvas, in a webview of their own (`webviews.rs`, `panes.rs`). It is the
-//! first thing in this application that launches a process the user asked for, so it is
-//! off unless a debug build is started with `--panes`; N-WP26 gives it a switch of its
-//! own, off on install. A release build has no way to turn it on.
+//! **What it can start (N-WP24, N-WP26).** The panes module (`docs/PANES.md`) opens real
+//! terminals in the same window as the canvas, in a webview of their own (`webviews.rs`,
+//! `panes.rs`). It is the first thing in this application that launches a process the user
+//! asked for, so on Windows it has a switch of its own in the canvas's settings, **off on
+//! install** (`switches.rs`), and with it off nothing of the module exists. Two more
+//! switches, also off on install, start `claude` or `codex` in every new terminal. A debug
+//! build's `--panes` and `--panes-alone` turn the module on for one run without writing
+//! anything, for the acceptance scripts; a release build ignores both.
 
 // A shell with a tray icon has no console. Kept in debug builds so `--jump` and `--version`
 // can print, which is what the live check on a development machine uses.
@@ -63,6 +67,9 @@ mod jump;
 mod node;
 mod panes;
 mod server;
+// N-WP26. Off Windows the module is never on, so its state is built and never driven.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod switches;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod titles;
 mod tray;
@@ -70,6 +77,7 @@ mod webviews;
 
 use std::sync::Mutex;
 
+use nazar_shell::views::PaneView;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 use tauri_plugin_autostart::ManagerExt;
@@ -88,21 +96,20 @@ const BOOT_EVENT: &str = "boot-state";
 /// What the startup entry passes back, and what a user can pass by hand: open no window.
 const HIDDEN_FLAG: &str = "--hidden";
 
-/// N-WP24: open the panes page beside the canvas. **Debug builds only** — see
-/// [`panes_layout`].
+/// N-WP24: turn the terminals module on for this run, the two webviews side by side.
+/// **Debug builds only** — see [`panes_override`].
 const PANES_FLAG: &str = "--panes";
 
-/// N-WP25: the panes page over the whole window, the canvas hidden — the grid at full width,
-/// for "twelve terminals on one 1080p screen". **Debug builds only**, like `--panes`, which
-/// it implies. N-WP26's two views replace both.
+/// N-WP25: the same, with the grid over the whole window and the canvas hidden — N-WP26's
+/// grid view. **Debug builds only**, like `--panes`, which it implies.
 const PANES_ALONE_FLAG: &str = "--panes-alone";
 
 /// The lines `--help` adds in a debug build, where `--panes` exists.
 const HELP_DEBUG: &str = "
 Debug builds only:
-  --panes          Open the panes page (N-WP24) beside the canvas: real terminals, in a
-                   webview of their own. Off unless this is passed.
-  --panes-alone    The same page over the whole window, with the canvas hidden (N-WP25).
+  --panes          Turn the terminals module on for this run, beside the canvas, without
+                   writing the setting. A release build has the switch in the settings.
+  --panes-alone    The same, with the grid over the whole window (the grid view).
 ";
 
 const HELP: &str = "nazar-desktop - the Nazar canvas in a window and in the tray
@@ -148,6 +155,17 @@ struct ShellInfo {
     /// reads has to come out of the canvas's catalogues like every other sentence; see
     /// [`jump::blocker`].
     jump_blocker: Option<&'static str>,
+    /// N-WP26: whether this platform has the terminals module. The canvas shows its
+    /// switches only where it does — Windows, until N-WP29.
+    panes_supported: bool,
+}
+
+/// N-WP26: read or change the settings from anywhere that holds the application. `None`
+/// before the shell's state exists or when its lock is poisoned.
+pub(crate) fn with_config<T>(app: &AppHandle, change: impl FnOnce(&mut Config) -> T) -> Option<T> {
+    let shell = app.try_state::<Shell>()?;
+    let mut config = shell.config.lock().ok()?;
+    Some(change(&mut config))
 }
 
 fn main() {
@@ -161,7 +179,7 @@ fn main() {
         return;
     }
     let hidden = arguments.iter().any(|argument| argument == HIDDEN_FLAG);
-    let panes = panes_layout(&arguments);
+    let panes_flag = panes_override(&arguments);
 
     let application = tauri::Builder::default()
         // First, as the plugin requires. A second launch does not start a second server:
@@ -187,29 +205,38 @@ fn main() {
             get_remotes,
             set_remotes,
             open_download_page,
+            switches::get_panes,
+            switches::set_panes,
+            switches::set_tabs,
             panes::pane_open,
             panes::pane_write,
             panes::pane_write_bytes,
             panes::pane_resize,
             panes::pane_ack,
-            panes::pane_close
+            panes::pane_close,
+            panes::pane_context,
+            panes::pane_set_view
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
 
+            let config = Config::load();
+            // N-WP26: the module as this run starts it — the setting, or a debug build's flag.
+            let runtime = switches::Runtime::at_start(&config.panes, panes_flag);
             app.manage(Shell {
                 boot: Mutex::new(BootState::starting(VERSION)),
                 server: Mutex::new(None),
-                config: Mutex::new(Config::load()),
+                config: Mutex::new(config),
             });
-            // Managed whether or not the panes page exists, so the six commands always
+            // Managed whether or not the panes page exists, so the pane commands always
             // have their state; without the page there is no webview they are granted to.
             app.manage(panes::Terminals::default());
+            app.manage(switches::Switches::new(runtime));
 
             // The window used to come from `tauri.conf.json` by itself; it is declared there
             // still, with `"create": false`, and built here so that its webviews can carry
             // the labels the capabilities are granted by.
-            webviews::build(app, panes)?;
+            webviews::build(app, runtime)?;
 
             tray::install(app.handle())?;
             reconcile_autostart(app.handle());
@@ -251,27 +278,29 @@ fn main() {
     });
 }
 
-/// Whether the panes page is opened, and where: `--panes` beside the canvas,
-/// `--panes-alone` over the whole window, in a debug build.
+/// A debug build's override of the module's switch for one run: `--panes` side by side,
+/// `--panes-alone` the grid alone. `None` — the setting decides — otherwise, and always in
+/// a release build.
 ///
-/// **Why debug-only, and why a flag.** The module launches processes, and until N-WP26
-/// gives it a switch of its own — off on install, in the settings — the only way to reach
-/// it should be one no installed copy can take. A release build ignores both flags. A flag
-/// rather than an environment variable because a variable would be inherited by every
-/// shell the panes start and by the canvas server, and a flag is visible in Task Manager.
-fn panes_layout(arguments: &[String]) -> webviews::PanesLayout {
+/// **Why they are kept, and kept debug-only.** Since N-WP26 the module has a switch of its
+/// own in the settings, off on install, and that is the only way an installed copy turns it
+/// on. The flags remain for the acceptance scripts, which start a build with a throwaway
+/// home and want the module on without a setting written first; nothing an installed copy
+/// can be started with reaches them. A flag rather than an environment variable, because a
+/// variable would be inherited by every shell the panes start and by the canvas server.
+fn panes_override(arguments: &[String]) -> Option<PaneView> {
     if !cfg!(debug_assertions) {
-        return webviews::PanesLayout::Off;
+        return None;
     }
     if arguments
         .iter()
         .any(|argument| argument == PANES_ALONE_FLAG)
     {
-        webviews::PanesLayout::Alone
+        Some(PaneView::Grid)
     } else if arguments.iter().any(|argument| argument == PANES_FLAG) {
-        webviews::PanesLayout::Beside
+        Some(PaneView::Split)
     } else {
-        webviews::PanesLayout::Off
+        None
     }
 }
 
@@ -666,6 +695,7 @@ fn shell_info() -> ShellInfo {
         platform: std::env::consts::OS.to_owned(),
         jump_supported: jump::supported(),
         jump_blocker: jump::blocker(),
+        panes_supported: switches::SUPPORTED,
     }
 }
 
@@ -819,8 +849,8 @@ fn open_download_page() -> Result<(), String> {
 mod tests {
     use super::*;
 
-    fn layout(arguments: &[&str]) -> webviews::PanesLayout {
-        panes_layout(
+    fn layout(arguments: &[&str]) -> Option<PaneView> {
+        panes_override(
             &arguments
                 .iter()
                 .map(|a| (*a).to_owned())
@@ -829,21 +859,25 @@ mod tests {
     }
 
     #[test]
-    fn the_panes_flags_choose_a_layout_in_a_debug_build_only() {
+    fn the_panes_flags_override_the_switch_in_a_debug_build_only() {
         // Tests are a debug build, so both flags are honoured here; in a release build
-        // `cfg!(debug_assertions)` is false and every one of these is `Off`.
-        use webviews::PanesLayout::{Alone, Beside, Off};
+        // `cfg!(debug_assertions)` is false and every one of these is `None`.
         let debug = cfg!(debug_assertions);
-        assert_eq!(layout(&[]), Off);
-        assert_eq!(layout(&["--hidden"]), Off);
-        assert_eq!(layout(&["--panes"]), if debug { Beside } else { Off });
-        assert_eq!(layout(&["--panes-alone"]), if debug { Alone } else { Off });
+        let when = |view: PaneView| debug.then_some(view);
+        assert_eq!(layout(&[]), None);
+        assert_eq!(layout(&["--hidden"]), None);
+        assert_eq!(layout(&["--panes"]), when(PaneView::Split));
+        assert_eq!(layout(&["--panes-alone"]), when(PaneView::Grid));
         assert_eq!(
             layout(&["--panes", "--panes-alone"]),
-            if debug { Alone } else { Off },
+            when(PaneView::Grid),
             "alone implies the page"
         );
-        assert_eq!(layout(&["--panes=1", "panes"]), Off, "only the exact flags");
+        assert_eq!(
+            layout(&["--panes=1", "panes"]),
+            None,
+            "only the exact flags"
+        );
     }
 
     #[test]

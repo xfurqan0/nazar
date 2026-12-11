@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "panes",
-  "description": "The panes page (N-WP24, N-WP25) — `shell/panes.html`, the shell's own local page, and THE ONLY PAGE THAT MAY START A PROCESS. Every command here opens, feeds, resizes, paces or ends a terminal: pane_write_bytes is the bytes path for xterm.js's mouse reports and pane_ack the acknowledgement a terminal's reader waits on (N-WP25). Three rules hold it, and apps/desktop/src/panes.rs has a test for each: (1) it is scoped by WEBVIEW LABEL and never by window — N-WP22 measured a window-scoped grant reaching every webview in the window, the canvas's included, once that webview was shown the application's own page; (2) it has NO `remote` block, so nothing served over http — the canvas on 127.0.0.1 above all — is granted anything by it, even in this webview; (3) no other capability names a pane command. core:default is the event and channel plumbing a Tauri page needs; nothing else, no plugin, no filesystem, no shell permission.",
+  "description": "The panes page (N-WP24, N-WP25, N-WP26) — `shell/panes.html`, the shell's own local page, and THE ONLY PAGE THAT MAY START A PROCESS. Every command here opens, feeds, resizes, paces or ends a terminal, or tells the page about them: pane_write_bytes is the bytes path for xterm.js's mouse reports and pane_ack the acknowledgement a terminal's reader waits on (N-WP25); pane_context is the canvas's tabs by id and name — never a folder — and the view, and pane_set_view the page's own view control (N-WP26). pane_open names a tab and the shell decides the folder. Three rules hold it, and apps/desktop/src/panes.rs has a test for each: (1) it is scoped by WEBVIEW LABEL and never by window — N-WP22 measured a window-scoped grant reaching every webview in the window, the canvas's included, once that webview was shown the application's own page; (2) it has NO `remote` block, so nothing served over http — the canvas on 127.0.0.1 above all — is granted anything by it, even in this webview; (3) no other capability names a pane command. core:default is the event and channel plumbing a Tauri page needs; nothing else, no plugin, no filesystem, no shell permission.",
   "webviews": ["panes"],
   "permissions": [
     "core:default",
@@ -10,6 +10,8 @@
     "allow-pane-write-bytes",
     "allow-pane-resize",
     "allow-pane-ack",
-    "allow-pane-close"
+    "allow-pane-close",
+    "allow-pane-context",
+    "allow-pane-set-view"
   ]
 }

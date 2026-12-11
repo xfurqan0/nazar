@@ -18,20 +18,24 @@
     It is the only page this application ships that may start a process, and it is shown
     only in the webview labelled "panes" (capabilities/panes.json).
   -->
+  <!--
+    N-WP26: no folder field. A terminal opens in the folder of the tab it is opened in,
+    which the shell decides from what the canvas told it; this page names a tab and never
+    sees a project's path. The tab strip is the canvas's tabs, and the three buttons on the
+    right are the window's views — the same control the canvas has in its top bar.
+  -->
   <body>
-    <form id="bar" class="bar" autocomplete="off">
-      <input
-        id="folder"
-        class="bar__folder"
-        type="text"
-        spellcheck="false"
-        placeholder="folder for new terminals (empty: home)"
-        aria-label="Folder new terminals open in"
-      />
-      <button id="new" class="bar__button" type="submit" title="Ctrl+Shift+T">New terminal</button>
+    <div id="bar" class="bar">
+      <nav id="tabs" class="bar__tabs" aria-label="Tabs"></nav>
+      <button id="new" class="bar__button" type="button" title="Ctrl+Shift+T">New terminal</button>
       <button id="even" class="bar__button" type="button" title="Ctrl+Shift+E">Even out</button>
       <span id="status" class="bar__status" role="status">starting…</span>
-    </form>
+      <div id="views" class="bar__views" role="group" aria-label="View">
+        <button type="button" class="bar__view" data-view="canvas" title="The canvas alone">Canvas</button>
+        <button type="button" class="bar__view" data-view="split" title="The canvas and the terminals side by side">Both</button>
+        <button type="button" class="bar__view" data-view="grid" title="The terminals alone">Terminals</button>
+      </div>
+    </div>
     <main id="grid" class="grid">
       <p id="empty" class="grid__empty" hidden>No terminal is open. <kbd>Ctrl+Shift+T</kbd> opens one.</p>
     </main>

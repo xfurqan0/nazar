@@ -16,13 +16,32 @@
  * - a double-click on a title bar zooms that terminal over the whole grid, and a second
  *   one — or Escape, when the keyboard is not in a terminal — restores it. The others are
  *   hidden and keep running.
+ *
+ * **Tabs (N-WP26, `docs/PANES.md` answer 4).** One grid per canvas tab, plus All's, which
+ * holds every terminal. A terminal belongs to the tab it was opened in and reflows only in
+ * that tab's grid; on All it is *foreign* — laid out with the others and drawn shrunk to
+ * its slot, never resized — unless it was opened on All, or its tab went and All took it
+ * in. Which tab is shown follows the canvas's active tab, and the bar's own tab strip
+ * shows another one without telling the canvas. Showing a tab resizes nothing: every grid
+ * is kept at the current box and told its sizes when its layout changes, shown or not.
  */
 import type { Grip, Metrics, PaneFit, Resize } from '../src/grid.ts';
-import { GridModel, paneAt, previewScale, WEBGL_BUDGET } from '../src/grid.ts';
+import { foreignScale, GridModel, paneAt, previewScale, ptyBox, WEBGL_BUDGET } from '../src/grid.ts';
+import { ALL_TAB, TabBook } from '../src/tabs.ts';
+import type { ShellTab } from '../src/tabs.ts';
 import type { Rect } from '../src/tree.ts';
 import { toStored } from '../src/tree.ts';
-import { calls } from './ipc.ts';
+import { calls, invoke } from './ipc.ts';
 import { PaneTerminal, webglContexts } from './terminal.ts';
+
+/** What the shell tells the page (`pane_context`): never a folder, only tabs by id and name. */
+export interface PaneContext {
+  readonly view: 'canvas' | 'split' | 'grid';
+  readonly agent: 'none' | 'claude' | 'codex';
+  readonly debug: boolean;
+  readonly active: string;
+  readonly tabs: readonly ShellTab[];
+}
 
 /** The chrome the page draws, in CSS pixels. `panes.css` reads these as custom properties. */
 export const CHROME = {
@@ -79,10 +98,21 @@ export interface GridElements {
   readonly grid: HTMLElement;
   readonly status: HTMLElement;
   readonly empty: HTMLElement;
+  /** N-WP26: the tab strip and the view control in the bar. */
+  readonly tabs: HTMLElement;
+  readonly views: HTMLElement;
 }
 
 export class GridPage {
-  private readonly model: GridModel;
+  /** Each terminal's tab, and the canvas's tabs as the grid knows them (N-WP26). */
+  private readonly book = new TabBook();
+  /** One grid per tab, by the tab's key; All's holds every terminal. */
+  private readonly models = new Map<string, GridModel>();
+  /** The tab on screen. */
+  private shownTab = ALL_TAB;
+  /** The canvas's active tab, as last told; a change of it moves the grid there. */
+  private canvasActive: string | null = null;
+  private context: PaneContext | null = null;
   private readonly panes = new Map<string, Pane>();
   private readonly grips: HTMLElement;
   private readonly ghost: HTMLElement;
@@ -95,10 +125,8 @@ export class GridPage {
   constructor(
     private readonly elements: GridElements,
     metrics: Metrics,
-    /** The folder a new terminal opens in: the page's folder field. */
-    private readonly folder: () => string,
   ) {
-    this.model = new GridModel(this.measureBox(), metrics);
+    this.models.set(ALL_TAB, new GridModel(this.measureBox(), metrics));
     this.grips = document.createElement('div');
     this.grips.className = 'grips';
     this.ghost = document.createElement('div');
@@ -109,16 +137,132 @@ export class GridPage {
     this.render(false);
   }
 
+  /* ---- the grids ---------------------------------------------------- */
+
+  /** All's grid, which holds every terminal. */
+  private get everything(): GridModel {
+    return this.gridOf(ALL_TAB);
+  }
+
+  /** The grid on screen. */
+  private get model(): GridModel {
+    return this.gridOf(this.shownTab);
+  }
+
+  /** A tab's grid, made at the current box and cell the first time it is needed. */
+  private gridOf(key: string): GridModel {
+    let model = this.models.get(key);
+    if (model === undefined) {
+      const all = this.models.get(ALL_TAB);
+      model = new GridModel(all?.box ?? this.measureBox(), all?.metrics ?? this.model.metrics);
+      this.models.set(key, model);
+    }
+    return model;
+  }
+
+  /* ---- tabs and the view (N-WP26) ----------------------------------- */
+
+  /**
+   * What the shell said: the canvas's tabs, the active one, the view and the agent switch.
+   * A tab the canvas removed takes no terminal with it — All takes them in — and a new
+   * active tab in the canvas brings the grid along.
+   */
+  setContext(context: PaneContext): void {
+    this.context = context;
+    const { adopted, gone } = this.book.reconcile(context.tabs);
+    const resizes: Resize[] = [];
+    for (const { terminal, from } of adopted) {
+      resizes.push(...this.everything.adopt(terminal, this.models.get(from)?.told(terminal)).resizes);
+    }
+    for (const key of gone) this.models.delete(key);
+    if (this.book.tab(this.shownTab) === undefined) this.shownTab = ALL_TAB;
+    if (context.active !== this.canvasActive) {
+      this.canvasActive = context.active;
+      const key = this.book.keyOf(context.active);
+      if (key !== undefined && key !== this.shownTab) this.show(key);
+    }
+    for (const key of this.panes.keys()) this.describe(key);
+    this.paintTabs();
+    this.paintViews();
+    this.apply(resizes);
+  }
+
+  /** Show another tab's grid. Nothing is resized: every grid is already at its size. */
+  show(key: string): void {
+    if (this.book.tab(key) === undefined) return;
+    this.cancelGesture();
+    this.shownTab = key;
+    this.render(false);
+    this.renderers();
+    this.paintTabs();
+  }
+
+  /** The grid's own view control: the shell answers with what it is now. */
+  private chooseView(view: PaneContext['view']): void {
+    void invoke<PaneContext>('pane_set_view', { view })
+      .then((context) => this.setContext(context))
+      .catch(() => this.paintViews());
+  }
+
+  private paintTabs(): void {
+    const made: HTMLElement[] = [];
+    for (const tab of this.book.tabs()) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'bar__tab';
+      button.dataset['tab'] = tab.id;
+      const count = tab.key === ALL_TAB ? this.panes.size : this.book.members(tab.key).length;
+      button.textContent = count > 0 ? `${tab.name} ${count}` : tab.name;
+      const current = tab.key === this.shownTab;
+      button.classList.toggle('is-current', current);
+      button.classList.toggle('bar__tab--fell-back', tab.fellBack);
+      button.setAttribute('aria-pressed', current ? 'true' : 'false');
+      button.title = tab.fellBack
+        ? `${tab.name}: its folder was not found, so new terminals open in the home folder`
+        : tab.kind === 'project'
+          ? `${tab.name}: new terminals open in its folder`
+          : `${tab.name}: new terminals open in the home folder`;
+      button.addEventListener('click', () => this.show(tab.key));
+      made.push(button);
+    }
+    this.elements.tabs.replaceChildren(...made);
+  }
+
+  private paintViews(): void {
+    const view = this.context?.view;
+    for (const button of this.elements.views.querySelectorAll<HTMLButtonElement>('button[data-view]')) {
+      const current = button.dataset['view'] === view;
+      button.classList.toggle('is-current', current);
+      button.setAttribute('aria-pressed', current ? 'true' : 'false');
+    }
+  }
+
+  /** Wire the view control's three buttons. */
+  wireViews(): void {
+    for (const button of this.elements.views.querySelectorAll<HTMLButtonElement>('button[data-view]')) {
+      const view = button.dataset['view'];
+      if (view !== 'canvas' && view !== 'split' && view !== 'grid') continue;
+      button.addEventListener('click', () => this.chooseView(view));
+    }
+  }
+
   /* ---- actions ------------------------------------------------------ */
 
-  /** A new terminal in `folder` (empty: home). While the tab is automatic, every pane re-tiles. */
-  add(folder: string): string {
+  /**
+   * A new terminal in the tab on screen, which the shell opens in that tab's folder. While
+   * the tab is automatic, every pane of it re-tiles; All's grid takes it in too.
+   */
+  add(): string {
     this.cancelGesture();
     this.made += 1;
     const key = `p${this.made}`;
-    const pane = this.build(key, folder);
-    const { opened, resizes } = this.model.add(key);
-    const terminal = new PaneTerminal(key, folder, opened, pane.host, {
+    const owner = this.book.open(key, this.shownTab);
+    const tabId = this.book.tab(owner)?.id ?? ALL_TAB;
+    const pane = this.build(key);
+    const { opened, resizes: own } = this.gridOf(owner).add(key);
+    const resizes = [...own];
+    if (owner !== ALL_TAB) resizes.push(...this.everything.add(key, { foreign: true }).resizes);
+    const terminal = new PaneTerminal(key, tabId, opened, pane.host, {
       onOpened: (error) => {
         if (error !== undefined) pane.meta.textContent = `could not open: ${error}`;
         this.describe(key);
@@ -132,8 +276,9 @@ export class GridPage {
     terminal.term.attachCustomKeyEventHandler((event) => !this.shortcut(event));
     this.panes.set(key, { ...pane, terminal, drawn: null });
     this.describe(key);
+    this.paintTabs();
     this.apply(resizes);
-    void terminal.open();
+    void terminal.open().then(() => this.describe(key));
     terminal.focus();
     return key;
   }
@@ -148,7 +293,13 @@ export class GridPage {
     pane.root.remove();
     this.panes.delete(key);
     if (this.active === key) this.active = null;
-    this.apply(this.model.close(key).resizes);
+    const owner = this.book.owner(key);
+    const resizes: Resize[] = [];
+    if (owner !== undefined && owner !== ALL_TAB) resizes.push(...(this.models.get(owner)?.close(key).resizes ?? []));
+    resizes.push(...this.everything.close(key).resizes);
+    this.book.close(key);
+    this.paintTabs();
+    this.apply(resizes);
     const next = this.model.ids[0];
     if (next !== undefined) this.panes.get(next)?.terminal.focus();
   }
@@ -172,9 +323,11 @@ export class GridPage {
     return this.model.zoomed;
   }
 
-  /** A new cell size: the page moved to a screen with another pixel ratio. */
+  /** A new cell size: the page moved to a screen with another pixel ratio. Every grid. */
   remeasure(metrics: Metrics): void {
-    this.apply(this.model.remeasure(metrics).resizes);
+    const resizes: Resize[] = [];
+    for (const model of this.models.values()) resizes.push(...model.remeasure(metrics).resizes);
+    this.apply(resizes);
   }
 
   /* ---- drawing ------------------------------------------------------ */
@@ -192,7 +345,8 @@ export class GridPage {
    * reflows and nothing is told.
    */
   private render(preview: boolean): void {
-    const placed = this.model.placed();
+    const model = this.model;
+    const placed = model.placed();
     for (const [key, pane] of this.panes) {
       const at = placed.get(key);
       if (at === undefined) {
@@ -204,16 +358,26 @@ export class GridPage {
       place(pane.root, rect);
       pane.body.style.width = `${fit.body.w}px`;
       pane.body.style.height = `${fit.body.h}px`;
-      if (!preview || pane.drawn === null) pane.drawn = fit;
-      const drawn = pane.drawn;
-      const scale = preview ? previewScale(drawn, fit.body) : drawn.scale;
-      pane.host.style.width = `${drawn.box.w}px`;
-      pane.host.style.height = `${drawn.box.h}px`;
+      let box;
+      let scale;
+      const foreign = model.isForeign(key);
+      if (foreign) {
+        // Another tab's terminal (N-WP26): its own size, shrunk to the slot, never reflowed.
+        box = ptyBox({ cols: pane.terminal.term.cols, rows: pane.terminal.term.rows }, model.metrics);
+        scale = foreignScale(box, fit.body);
+      } else {
+        if (!preview || pane.drawn === null) pane.drawn = fit;
+        box = pane.drawn.box;
+        scale = preview ? previewScale(pane.drawn, fit.body) : pane.drawn.scale;
+      }
+      pane.host.style.width = `${box.w}px`;
+      pane.host.style.height = `${box.h}px`;
       pane.host.style.transform = scale === 1 ? '' : `scale(${scale})`;
       pane.root.classList.toggle('pane--scaled', scale < 1);
+      pane.root.classList.toggle('pane--foreign', foreign);
     }
     this.renderGrips();
-    this.elements.empty.hidden = this.panes.size > 0;
+    this.elements.empty.hidden = model.ids.length > 0;
     this.describeGrid();
   }
 
@@ -244,7 +408,7 @@ export class GridPage {
     for (const [key, pane] of this.panes) if (chosen.has(key)) pane.terminal.useWebgl(true);
   }
 
-  private build(key: string, folder: string): Omit<Pane, 'terminal' | 'drawn'> {
+  private build(key: string): Omit<Pane, 'terminal' | 'drawn'> {
     const root = document.createElement('section');
     root.className = 'pane';
     root.dataset['key'] = key;
@@ -253,7 +417,7 @@ export class GridPage {
     title.title = 'Drag onto another terminal to swap · double-click to zoom';
     const name = document.createElement('span');
     name.className = 'pane__name';
-    name.textContent = folder === '' ? 'home' : folder;
+    name.textContent = this.book.label(key);
     const meta = document.createElement('span');
     meta.className = 'pane__meta';
     const close = document.createElement('button');
@@ -281,18 +445,28 @@ export class GridPage {
     const pane = this.panes.get(key);
     if (pane === undefined) return;
     const { terminal } = pane;
+    // The title names the terminal's tab — on All too, where that is what tells them apart
+    // — and a tab the canvas removed keeps its last name (N-WP26).
+    const name = pane.title.querySelector('.pane__name');
+    if (name !== null) name.textContent = this.book.label(key);
     const id = terminal.id === null ? '…' : `#${terminal.id}`;
+    const home = terminal.fellBack ? ' · home: the tab’s folder was not found' : '';
     const exit =
       terminal.exit === undefined ? '' : ` · exited ${terminal.exit === null ? '(unknown)' : terminal.exit}`;
-    if (!pane.meta.textContent?.startsWith('could not open')) pane.meta.textContent = `${id}${exit}`;
+    if (!pane.meta.textContent?.startsWith('could not open')) pane.meta.textContent = `${id}${home}${exit}`;
     pane.root.classList.toggle('pane--exited', terminal.exit !== undefined);
+    pane.root.classList.toggle('pane--fell-back', terminal.fellBack);
   }
 
   private describeGrid(): void {
-    const count = this.panes.size;
+    const count = this.model.ids.length;
+    const tab = this.book.tab(this.shownTab);
     const mode = this.model.tab.manual ? 'manual' : 'automatic';
     const zoom = this.model.zoomed === null ? '' : ' · zoomed (Esc restores)';
-    this.elements.status.textContent = `${count} terminal${count === 1 ? '' : 's'} · ${mode}${zoom}`;
+    const where = tab?.fellBack === true ? ' · folder not found: new terminals open at home' : '';
+    const agent = this.context?.agent;
+    const starts = agent === undefined || agent === 'none' ? '' : ` · new terminals start ${agent}`;
+    this.elements.status.textContent = `${count} terminal${count === 1 ? '' : 's'} · ${mode}${zoom}${where}${starts}`;
   }
 
   private activate(key: string): void {
@@ -308,16 +482,24 @@ export class GridPage {
     return { x: 0, y: 0, w: Math.floor(grid.clientWidth), h: Math.floor(grid.clientHeight) };
   }
 
-  /** The window, or the split beside the canvas, changed size: redraw now, tell once it settles. */
+  /**
+   * The window, or the split beside the canvas, changed size: redraw now, tell once it
+   * settles. Every tab's grid follows the box, shown or not, so that showing a tab later
+   * resizes nothing (N-WP26).
+   */
   private boxChanged(): void {
     const next = this.measureBox();
     const was = this.model.box;
     if (next.w === was.w && next.h === was.h) return;
     this.cancelGesture();
-    this.model.resizeBox(next);
+    for (const model of this.models.values()) model.resizeBox(next);
     this.render(true);
     clearTimeout(this.settle);
-    this.settle = window.setTimeout(() => this.apply(this.model.commit().resizes), SETTLE_MS);
+    this.settle = window.setTimeout(() => {
+      const resizes: Resize[] = [];
+      for (const model of this.models.values()) resizes.push(...model.commit().resizes);
+      this.apply(resizes);
+    }, SETTLE_MS);
   }
 
   /* ---- gestures ----------------------------------------------------- */
@@ -444,7 +626,7 @@ export class GridPage {
     if (!event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey) return false;
     switch (event.code) {
       case 'KeyT':
-        this.add(this.folder());
+        this.add();
         break;
       case 'KeyW':
         this.close();
@@ -512,21 +694,49 @@ export class GridPage {
       grips: this.shown,
       calls: calls().total,
       webgl: webglContexts(),
+      // N-WP26: which tab is on screen, the tabs, the view, and every terminal's tab.
+      shownTab: this.book.tab(this.shownTab)?.id ?? null,
+      canvasActive: this.canvasActive,
+      view: this.context?.view ?? null,
+      agent: this.context?.agent ?? null,
+      tabs: this.book.tabs().map((tab) => ({ ...tab, members: tab.key === ALL_TAB ? [...this.panes.keys()] : this.book.members(tab.key) })),
+      terminals: [...this.panes].map(([key, pane]) => {
+        const owner = this.book.owner(key);
+        const grid = owner === undefined ? undefined : this.models.get(owner);
+        return {
+          key,
+          id: pane.terminal.id,
+          tab: owner === undefined ? null : (this.book.tab(owner)?.id ?? null),
+          label: this.book.label(key),
+          orphaned: this.book.orphaned(key),
+          fellBack: pane.terminal.fellBack,
+          told: grid?.told(key) ?? null,
+          cols: pane.terminal.term.cols,
+          rows: pane.terminal.term.rows,
+          hidden: pane.root.hidden,
+        };
+      }),
       panes: this.model.ids.map((key) => {
         const pane = this.panes.get(key);
         const shown = placed.get(key);
         const terminal = pane?.terminal;
         const onPage = pane?.root.hidden === false ? pane.root.getBoundingClientRect() : null;
         const drawnBox = pane?.host.getBoundingClientRect();
+        const foreign = this.model.isForeign(key);
         return {
           key,
           id: terminal?.id ?? null,
-          folder: terminal?.folder ?? null,
+          tab: terminal?.tab ?? null,
+          label: this.book.label(key),
+          foreign,
+          fellBack: terminal?.fellBack ?? null,
+          title: pane?.title.textContent ?? null,
           visible: shown !== undefined,
           rect: shown?.rect ?? tiled.get(key) ?? null,
           onPage: onPage === null ? null : { x: onPage.left - gridRect.left, y: onPage.top - gridRect.top, w: onPage.width, h: onPage.height },
           drawn: drawnBox === undefined ? null : { x: drawnBox.left - gridRect.left, y: drawnBox.top - gridRect.top, w: drawnBox.width, h: drawnBox.height },
-          scale: pane?.drawn?.scale ?? null,
+          scale: foreign ? null : (pane?.drawn?.scale ?? null),
+          drawnScale: pane === undefined ? null : drawnScale(pane.host),
           fit: shown?.fit ?? null,
           told: this.model.told(key) ?? null,
           cols: terminal?.term.cols ?? null,
@@ -557,6 +767,12 @@ export class GridPage {
     for (const [key, pane] of this.panes) if (pane.terminal.id === id) return key;
     return undefined;
   }
+}
+
+/** The scale a terminal's box is drawn at, read back off its `transform`. */
+function drawnScale(host: HTMLElement): number {
+  const found = /scale\(([\d.e-]+)\)/u.exec(host.style.transform);
+  return found === null ? 1 : Number(found[1]);
 }
 
 function place(element: HTMLElement, rect: Rect): void {

@@ -2,7 +2,11 @@
  * The shell's commands, as the grid page calls them (N-WP25).
  *
  * ```text
- *   pane_open        { cwd, cols, rows, channel } → id   the channel carries the output
+ *   pane_open        { tab, cols, rows, channel }        → { id, fellBack }; the channel
+ *                                                         carries the output, and the shell
+ *                                                         decides the tab's folder (N-WP26)
+ *   pane_context     {}                                  → the tabs, the view, the agent
+ *   pane_set_view    { view }                            the grid's own view control
  *   pane_write       { id, data: string }                keys, pastes, the terminal's answers
  *   pane_write_bytes { id, data: number[] }              xterm's onBinary: mouse reports
  *   pane_resize      { id, cols, rows }                  once per gesture, when it ends
@@ -27,8 +31,13 @@ interface TauriCore {
   Channel: new <T>() => Channel<T>;
 }
 
+interface TauriEvents {
+  listen(event: string, handler: () => void): Promise<() => void>;
+}
+
 interface TauriGlobal {
   readonly core: TauriCore;
+  readonly event?: TauriEvents;
 }
 
 function tauri(): TauriCore {
@@ -82,4 +91,14 @@ export function invoke<T>(cmd: string, args: Record<string, unknown>): Promise<T
 export function channel<T>(): Channel<T> {
   const { Channel: Make } = tauri();
   return new Make<T>();
+}
+
+/**
+ * N-WP26: call `handler` whenever the shell says something changed. The event's payload is
+ * ignored on purpose — any page holding `core:default` can emit an event, the canvas
+ * included — so the handler asks the shell again through `pane_context`.
+ */
+export function onChanged(handler: () => void): void {
+  const events = (globalThis as { __TAURI__?: TauriGlobal }).__TAURI__?.event;
+  void events?.listen('panes-changed', () => handler());
 }

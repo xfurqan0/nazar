@@ -50,15 +50,60 @@ body {
   border-bottom: 1px solid var(--line);
 }
 
-.bar__folder {
-  flex: 0 1 320px;
+/* N-WP26: the canvas's tabs, and the window's three views. */
+.bar__tabs {
+  display: flex;
+  flex: 0 1 auto;
+  gap: 2px;
   min-width: 0;
-  padding: 3px 6px;
-  border: 1px solid var(--line);
+  overflow: hidden;
+}
+
+.bar__tab,
+.bar__view {
+  flex: 0 0 auto;
+  max-width: 180px;
+  overflow: hidden;
+  padding: 3px 8px;
+  border: 1px solid transparent;
   border-radius: 4px;
-  background: var(--bg);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.bar__tab:hover,
+.bar__view:hover {
   color: var(--text);
-  font: 12px/1.3 'Cascadia Mono', Consolas, monospace;
+}
+
+.bar__tab.is-current,
+.bar__view.is-current {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.bar__tab--fell-back {
+  font-style: italic;
+}
+
+.bar__views {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 2px;
+  padding: 1px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+
+.bar__tab:focus-visible,
+.bar__view:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .bar__button {
@@ -75,7 +120,6 @@ body {
   border-color: var(--accent);
 }
 
-.bar__folder:focus-visible,
 .bar__button:focus-visible,
 .pane__close:focus-visible {
   outline: 2px solid var(--accent);
@@ -160,8 +204,14 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-.pane--exited .pane__meta {
+.pane--exited .pane__meta,
+.pane--fell-back .pane__meta {
   color: #e0a458;
+}
+
+/* N-WP26: another tab's terminal on All, drawn at its own size and never reflowed here. */
+.pane--foreign .pane__name {
+  font-style: italic;
 }
 
 .pane__close {

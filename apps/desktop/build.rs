@@ -58,6 +58,13 @@ fn main() {
             // either one restarts the child server.
             "get_remotes",
             "set_remotes",
+            // N-WP26: the terminals module's three switches and its view, and the canvas's
+            // tabs with the active one — data only. None of the three opens, feeds or reads
+            // a terminal; the canvas can change what a terminal the person opens will start
+            // and where, and nothing more (`switches.rs`).
+            "get_panes",
+            "set_panes",
+            "set_tabs",
             // N-WP24: the panes page's, on the application's own origin and only in the
             // webview labelled `panes` (`capabilities/panes.json`). Every one of them
             // starts, feeds or ends a process, which is why no other capability may name
@@ -70,6 +77,9 @@ fn main() {
             // of parsed output that a terminal's reader waits on.
             "pane_write_bytes",
             "pane_ack",
+            // N-WP26: the page's tabs and view, and its own view control.
+            "pane_context",
+            "pane_set_view",
         ]),
     ))
     .expect("failed to build the Tauri context");

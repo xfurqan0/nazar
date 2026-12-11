@@ -1,15 +1,19 @@
 /**
- * The grid page's entry (N-WP25), bundled by `node scripts/build-desktop.mjs --stage`
+ * The grid page's entry (N-WP25, N-WP26), bundled by `node scripts/build-desktop.mjs --stage`
  * into `apps/desktop/shell/vendor/panes.js` and loaded by `apps/desktop/shell/panes.html`
  * after xterm.js and its WebGL addon.
  *
- * One grid for now: tabs come from the canvas in N-WP26. The folder field is where a new
- * terminal opens (empty: home). The page opens one terminal when it loads, as N-WP24's
- * did, so the grid is never shown empty for no reason.
+ * Since N-WP26 the page has no folder field: a terminal opens in the folder of the tab it
+ * is opened in, which the shell decides from what the canvas told it, and the page never
+ * sees a project's path. The bar carries the canvas's tabs and the window's three views.
+ * And it opens nothing by itself: with the module on, this page is created at every start
+ * — the hidden one at login included — and a shell started then would be a process nobody
+ * asked for.
  */
-import { available, calls } from './ipc.ts';
+import { available, calls, invoke, onChanged } from './ipc.ts';
 import { measureCell } from './measure.ts';
 import { webglContexts, xtermLoaded } from './terminal.ts';
+import type { PaneContext } from './view.ts';
 import { CHROME, GridPage, metricsFor } from './view.ts';
 
 function element<T extends HTMLElement>(id: string, kind: new () => T): T {
@@ -19,11 +23,12 @@ function element<T extends HTMLElement>(id: string, kind: new () => T): T {
 }
 
 const status = element('status', HTMLElement);
-const folder = element('folder', HTMLInputElement);
-const bar = element('bar', HTMLFormElement);
+const add = element('new', HTMLButtonElement);
 const evenOut = element('even', HTMLButtonElement);
 const grid = element('grid', HTMLElement);
 const empty = element('empty', HTMLElement);
+const tabs = element('tabs', HTMLElement);
+const views = element('views', HTMLElement);
 
 const root = document.documentElement.style;
 root.setProperty('--pane-title', `${CHROME.title}px`);
@@ -44,32 +49,40 @@ async function start(): Promise<void> {
   }
   await document.fonts.ready;
   const measured = await measureCell();
-  const page = new GridPage({ grid, status, empty }, metricsFor(measured.cell), () => folder.value.trim());
+  const page = new GridPage({ grid, status, empty, tabs, views }, metricsFor(measured.cell));
+  page.wireViews();
 
-  // Read by scripts/panes-grid-acceptance.mjs over the DevTools port. Geometry, sizes and
-  // counters only; it changes nothing.
-  Object.defineProperty(window, '__nazarPanes', {
-    value: Object.freeze({
-      snapshot: () => page.snapshot(),
-      text: (key: string, count?: number) => page.text(key, count),
-      keyOf: (id: number) => page.keyOf(id),
-      stats: (key: string) => page.stats(key),
-      calls: (from?: number) => calls(from),
-      webgl: () => webglContexts(),
-      cell: measured,
-    }),
+  const context = await invoke<PaneContext>('pane_context', {});
+  page.setContext(context);
+  // The shell says when the canvas's tabs, the view or the switches changed; the event
+  // carries nothing, and the page asks again.
+  onChanged(() => {
+    void invoke<PaneContext>('pane_context', {}).then((next) => page.setContext(next));
   });
 
-  bar.addEventListener('submit', (event) => {
-    event.preventDefault();
-    page.add(folder.value.trim());
-  });
+  // Read by the acceptance scripts over the DevTools port, and **only in a debug build**:
+  // `text` reads what a terminal shows, which no release build may expose to anything but
+  // the person looking at it. Geometry, sizes and counters otherwise; it changes nothing.
+  if (context.debug) {
+    Object.defineProperty(window, '__nazarPanes', {
+      value: Object.freeze({
+        snapshot: () => page.snapshot(),
+        text: (key: string, count?: number) => page.text(key, count),
+        keyOf: (id: number) => page.keyOf(id),
+        stats: (key: string) => page.stats(key),
+        calls: (from?: number) => calls(from),
+        webgl: () => webglContexts(),
+        cell: measured,
+      }),
+    });
+  }
+
+  add.addEventListener('click', () => page.add());
   evenOut.addEventListener('click', () => page.evenOut());
 
   // Shortcuts typed outside a terminal; inside one, the terminal hands them over itself.
   document.addEventListener('keydown', (event) => {
     if (event.target instanceof Element && event.target.closest('.xterm') !== null) return;
-    if (event.target === folder && !(event.ctrlKey && event.shiftKey)) return;
     if (page.shortcut(event)) return;
     if (event.key === 'Escape' && page.zoomed !== null) {
       event.preventDefault();
@@ -89,8 +102,7 @@ async function start(): Promise<void> {
     );
   };
   watchRatio();
-
-  page.add(folder.value.trim());
+  status.dataset['ready'] = 'true';
 }
 
 void start().catch((error: unknown) => {

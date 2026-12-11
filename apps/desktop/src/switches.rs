@@ -1,0 +1,671 @@
+//! One window, two views, three switches (N-WP26).
+//!
+//! ```text
+//!   canvas ── get_panes / set_panes {enabled?, agent?, view?} ──▶ PanesState
+//!          ── set_tabs {active, tabs: [{id, name, kind, root}]}  (redacted roots, as drawn)
+//!   panes  ── pane_context ──▶ {view, agent, debug, active, tabs: [{id, name, kind, fellBack}]}
+//!          ── pane_set_view {view}
+//!   shell  ── "panes-changed" (no payload) ──▶ both pages, which then ask again
+//! ```
+//!
+//! **The module's switch.** On Windows the terminals' webview exists exactly when
+//! `panes.enabled` is on in `desktop.json` — off on install. Turning it on creates the
+//! webview there and then; turning it off while a terminal is open is **refused**, and the
+//! canvas says why, because ending somebody's work is not what a settings switch does
+//! (naming what would end is N-WP28's). With it off nothing of the module exists: no
+//! webview, no page, and the canvas fills the window as it did before N-WP24.
+//!
+//! **The two agent switches** are one value, `panes.agent`: `none`, `claude` or `codex`.
+//! A terminal opened while it names an agent starts the shell with the agent as its first
+//! command (`nazar_shell::panes::with_agent`); one opened while it is `none` starts the
+//! shell and nothing else. Only a terminal the person opens is affected — the shell never
+//! opens one by itself.
+//!
+//! **The tab and its folder.** The canvas tells the shell its tabs and which one is active
+//! whenever either changes, with each project tab's root exactly as the canvas has it — the
+//! **redacted** form the wire carried (`~` for home, cut at 80 characters, credentials
+//! masked). The unredacted path never reaches the browser, the server or the npm package.
+//! The shell turns a root back into a folder (`nazar_shell::panes::tab_folder`) when a
+//! terminal is opened, and the panes page never sends or receives a project's folder: it
+//! names a tab, and the shell decides where that is.
+//!
+//! **Events carry nothing.** Both pages hold `core:default`, which includes emitting events
+//! to any target, so an event's payload could have come from the other page. Each page
+//! treats `panes-changed` as "ask again" and reads the state through its own command.
+
+use std::path::Path;
+use std::sync::Mutex;
+
+use nazar_shell::panes::{TRUNCATION_MARK, WorkingDirectory, tab_folder};
+use nazar_shell::views::{Agent, Pane, PaneView, focus_target};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, EventTarget, Manager, Webview};
+
+use crate::config::PanesSettings;
+use crate::webviews::{CANVAS, PANES};
+
+/// The event both pages listen for. It carries nothing; see the module note.
+pub const CHANGED_EVENT: &str = "panes-changed";
+
+/// Whether this platform has the terminals at all. Linux and macOS are N-WP29's, and until
+/// then their canvas is not even shown the switches.
+pub const SUPPORTED: bool = cfg!(windows);
+
+/// A debug build's stand-in for the agent's command, so the acceptance can prove what a
+/// switch starts without starting a real `claude` or `codex`. **Read only by a debug
+/// build**; a release build never looks at it.
+pub const AGENT_OVERRIDE_VAR: &str = "NAZAR_PANES_AGENT_COMMAND";
+
+/// The tab that always exists in the canvas, and the one terminals with no tab of their own
+/// belong to (`packages/ui/src/workspace.ts`, `ALL_TAB`).
+pub const ALL_TAB: &str = "all";
+
+/// The most tabs the shell keeps. The canvas has no limit of its own, and a page that sent
+/// a thousand must not grow the shell's memory with them.
+const MAX_TABS: usize = 256;
+/// The longest tab id, name and root kept. The canvas's own limits are 40 characters for a
+/// name and 81 for a redacted root; these are generous bounds, not the canvas's rules.
+const MAX_ID: usize = 64;
+const MAX_NAME: usize = 120;
+const MAX_ROOT: usize = 1024;
+
+/// The module as it is running. The webview exists exactly when `enabled` is true.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Runtime {
+    /// Whether the terminals' webview exists.
+    pub enabled: bool,
+    /// How the window shows the two webviews while it does.
+    pub view: PaneView,
+}
+
+impl Runtime {
+    /// What a start begins with: the settings, or a debug build's `--panes` /
+    /// `--panes-alone`, which turn the module on for that run without writing anything.
+    #[must_use]
+    pub fn at_start(settings: &PanesSettings, debug_override: Option<PaneView>) -> Runtime {
+        if !SUPPORTED {
+            return Runtime::default();
+        }
+        match debug_override {
+            Some(view) => Runtime {
+                enabled: true,
+                view,
+            },
+            None => Runtime {
+                enabled: settings.enabled,
+                view: settings.view,
+            },
+        }
+    }
+
+    /// The view, or `None` when the module is off.
+    #[must_use]
+    pub fn shown(self) -> Option<PaneView> {
+        self.enabled.then_some(self.view)
+    }
+}
+
+/// One canvas tab, as the shell keeps it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TabEntry {
+    id: String,
+    name: String,
+    kind: TabKind,
+    /// The redacted root, for a project tab; empty otherwise.
+    root: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TabKind {
+    All,
+    Manual,
+    Project,
+}
+
+impl TabKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            TabKind::All => "all",
+            TabKind::Manual => "manual",
+            TabKind::Project => "project",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Tabs {
+    active: String,
+    list: Vec<TabEntry>,
+}
+
+impl Default for Tabs {
+    fn default() -> Self {
+        Tabs {
+            active: ALL_TAB.to_owned(),
+            list: vec![all_tab("All")],
+        }
+    }
+}
+
+fn all_tab(name: &str) -> TabEntry {
+    TabEntry {
+        id: ALL_TAB.to_owned(),
+        name: name.to_owned(),
+        kind: TabKind::All,
+        root: String::new(),
+    }
+}
+
+/// N-WP26's shared state.
+#[derive(Default)]
+pub struct Switches {
+    runtime: Mutex<Runtime>,
+    tabs: Mutex<Tabs>,
+    /// The webview that last had the keyboard (`webviews.rs` records it from WebView2's own
+    /// focus events).
+    last_focus: Mutex<Pane>,
+    /// Held while a change is applied, so two clicks cannot create two webviews.
+    gate: Mutex<()>,
+}
+
+impl Switches {
+    /// The state a start begins with.
+    #[must_use]
+    pub fn new(runtime: Runtime) -> Switches {
+        Switches {
+            runtime: Mutex::new(runtime),
+            ..Switches::default()
+        }
+    }
+
+    /// The module as it is running now.
+    #[must_use]
+    pub fn runtime(&self) -> Runtime {
+        self.runtime
+            .lock()
+            .map(|runtime| *runtime)
+            .unwrap_or_default()
+    }
+
+    /// A webview took the keyboard.
+    pub fn focused(&self, pane: Pane) {
+        if let Ok(mut last) = self.last_focus.lock() {
+            *last = pane;
+        }
+    }
+
+    /// Which webview should have the keyboard now.
+    #[must_use]
+    pub fn focus_target(&self) -> Pane {
+        let last = self.last_focus.lock().map(|last| *last).unwrap_or_default();
+        focus_target(self.runtime().shown(), last)
+    }
+}
+
+/// The label of a webview.
+#[must_use]
+pub fn label(pane: Pane) -> &'static str {
+    match pane {
+        Pane::Canvas => CANVAS,
+        Pane::Panes => PANES,
+    }
+}
+
+/* ------------------------------------------------------------------ *
+ * What the canvas reads and writes
+ * ------------------------------------------------------------------ */
+
+/// What the canvas paints its three switches and its view control from.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PanesState {
+    /// Whether this platform has the terminals. False everywhere but Windows.
+    pub supported: bool,
+    /// Whether the module is on — as it is running, which a debug build's flag can differ
+    /// from the file in.
+    pub enabled: bool,
+    /// `none`, `claude` or `codex`.
+    pub agent: &'static str,
+    /// `canvas`, `split` or `grid`.
+    pub view: &'static str,
+    /// Terminals open or opening.
+    pub open: usize,
+    /// Why the last change was not made, when it was not: `terminals-open`.
+    pub refused: Option<&'static str>,
+}
+
+fn settings(app: &AppHandle) -> PanesSettings {
+    crate::with_config(app, |config| config.panes.clone()).unwrap_or_default()
+}
+
+fn open_terminals(app: &AppHandle) -> usize {
+    app.try_state::<crate::panes::Terminals>()
+        .map(|terminals| terminals.count())
+        .unwrap_or(0)
+}
+
+fn state(app: &AppHandle, refused: Option<&'static str>) -> PanesState {
+    let runtime = app
+        .try_state::<Switches>()
+        .map(|switches| switches.runtime())
+        .unwrap_or_default();
+    PanesState {
+        supported: SUPPORTED,
+        enabled: runtime.enabled,
+        agent: settings(app).agent.as_str(),
+        view: runtime.view.as_str(),
+        open: open_terminals(app),
+        refused,
+    }
+}
+
+/// The second lock, as `panes.rs` has one: these commands answer the canvas's webview and
+/// no other, whatever a capability file says.
+fn from_canvas(webview: &Webview) -> Result<(), String> {
+    if webview.label() == CANVAS {
+        Ok(())
+    } else {
+        Err(format!(
+            "the terminals' settings are the canvas's, not \"{}\"'s",
+            webview.label()
+        ))
+    }
+}
+
+/// The three switches and the view, as they are.
+#[tauri::command]
+pub fn get_panes(app: AppHandle, webview: Webview) -> Result<PanesState, String> {
+    from_canvas(&webview)?;
+    Ok(state(&app, None))
+}
+
+/// Change any of the three settings, and answer with what they are **now** — which is not
+/// what was asked for when the module was asked to go off with a terminal open.
+#[tauri::command]
+pub async fn set_panes(
+    app: AppHandle,
+    webview: Webview,
+    enabled: Option<bool>,
+    agent: Option<String>,
+    view: Option<String>,
+) -> Result<PanesState, String> {
+    from_canvas(&webview)?;
+    let agent = match agent {
+        Some(word) => Some(Agent::parse(&word).ok_or_else(|| format!("no agent {word:?}"))?),
+        None => None,
+    };
+    let view = match view {
+        Some(word) => Some(PaneView::parse(&word).ok_or_else(|| format!("no view {word:?}"))?),
+        None => None,
+    };
+    change(&app, enabled, agent, view)
+}
+
+/// Make a change and apply it to the window.
+pub fn change(
+    app: &AppHandle,
+    enabled: Option<bool>,
+    agent: Option<Agent>,
+    view: Option<PaneView>,
+) -> Result<PanesState, String> {
+    if !SUPPORTED {
+        return Ok(state(app, None));
+    }
+    let switches = app.state::<Switches>();
+    let _gate = switches
+        .gate
+        .lock()
+        .map_err(|_| "the terminals' settings are locked".to_owned())?;
+
+    let before = switches.runtime();
+    let mut runtime = before;
+    let mut next = settings(app);
+    let mut refused = None;
+    if let Some(agent) = agent {
+        next.agent = agent;
+    }
+    if let Some(view) = view {
+        next.view = view;
+        runtime.view = view;
+    }
+    if let Some(on) = enabled {
+        if !on && before.enabled && open_terminals(app) > 0 {
+            refused = Some("terminals-open");
+        } else {
+            next.enabled = on;
+            runtime.enabled = on;
+        }
+    }
+
+    crate::with_config(app, |config| config.set_panes(next))
+        .ok_or_else(|| "the settings are locked".to_owned())??;
+
+    if let Ok(mut slot) = switches.runtime.lock() {
+        *slot = runtime;
+    }
+    let applied = if runtime.enabled != before.enabled {
+        if runtime.enabled {
+            crate::webviews::open_panes(app, runtime.view)
+        } else {
+            crate::webviews::close_panes(app)
+        }
+    } else if runtime.enabled && runtime.view != before.view {
+        crate::webviews::show_view(app, runtime.view)
+    } else {
+        Ok(())
+    };
+    if let Err(error) = applied {
+        if let Ok(mut slot) = switches.runtime.lock() {
+            *slot = before;
+        }
+        return Err(error.to_string());
+    }
+    if !runtime.enabled && before.enabled {
+        // A terminal that started opening between the count and the close has no page
+        // left to show it; it goes with the page, as a reload's terminals do.
+        crate::panes::close_all(app);
+    }
+    notify(app);
+    Ok(state(app, refused))
+}
+
+/// Tell both pages that something changed; each asks again with its own command.
+pub fn notify(app: &AppHandle) {
+    for target in [PANES, CANVAS] {
+        let _ = app.emit_to(EventTarget::webview(target), CHANGED_EVENT, ());
+    }
+}
+
+/// One tab, as the canvas sends it.
+#[derive(Debug, Clone, Deserialize)]
+pub struct TabIn {
+    id: String,
+    name: String,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    root: Option<String>,
+}
+
+/// Cut a string to `max` characters, on a character boundary.
+fn bounded(value: &str, max: usize) -> String {
+    value.trim().chars().take(max).collect()
+}
+
+/// The canvas's tabs and which one is active, kept as the shell's own copy.
+fn read_tabs(active: &str, tabs: &[TabIn]) -> Tabs {
+    let mut list: Vec<TabEntry> = Vec::new();
+    for tab in tabs {
+        if list.len() >= MAX_TABS {
+            break;
+        }
+        let id = bounded(&tab.id, MAX_ID);
+        if id.is_empty() || list.iter().any(|known| known.id == id) {
+            continue;
+        }
+        let name = bounded(&tab.name, MAX_NAME);
+        if id == ALL_TAB {
+            list.insert(0, all_tab(if name.is_empty() { "All" } else { &name }));
+            continue;
+        }
+        // A root longer than any the canvas draws is not cut into a different folder: it
+        // is kept as a cut one, which opens at home and says so.
+        let root = match tab.root.as_deref().map(str::trim) {
+            Some(root) if root.chars().count() > MAX_ROOT => TRUNCATION_MARK.to_string(),
+            Some(root) => root.to_owned(),
+            None => String::new(),
+        };
+        let project = tab.kind.as_deref() == Some("project") && !root.is_empty();
+        list.push(TabEntry {
+            name: if name.is_empty() { id.clone() } else { name },
+            id,
+            kind: if project {
+                TabKind::Project
+            } else {
+                TabKind::Manual
+            },
+            root: if project { root } else { String::new() },
+        });
+    }
+    if list.first().map(|tab| tab.kind) != Some(TabKind::All) {
+        list.insert(0, all_tab("All"));
+    }
+    let active = bounded(active, MAX_ID);
+    let active = if list.iter().any(|tab| tab.id == active) {
+        active
+    } else {
+        ALL_TAB.to_owned()
+    };
+    Tabs { active, list }
+}
+
+/// The canvas's tabs changed, or which one is active did.
+#[tauri::command]
+pub fn set_tabs(
+    app: AppHandle,
+    webview: Webview,
+    active: String,
+    tabs: Vec<TabIn>,
+) -> Result<(), String> {
+    from_canvas(&webview)?;
+    let next = read_tabs(&active, &tabs);
+    let switches = app.state::<Switches>();
+    let changed = {
+        let mut slot = switches
+            .tabs
+            .lock()
+            .map_err(|_| "the tabs are locked".to_owned())?;
+        let changed = *slot != next;
+        *slot = next;
+        changed
+    };
+    if changed {
+        let _ = app.emit_to(EventTarget::webview(PANES), CHANGED_EVENT, ());
+    }
+    Ok(())
+}
+
+/* ------------------------------------------------------------------ *
+ * What the panes page reads
+ * ------------------------------------------------------------------ */
+
+/// One tab, as the panes page sees it: a name and whether its folder could be found —
+/// **never the folder itself**.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TabOut {
+    id: String,
+    name: String,
+    kind: &'static str,
+    fell_back: bool,
+}
+
+/// Everything the panes page needs to draw its bar and choose a tab.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaneContext {
+    view: &'static str,
+    agent: &'static str,
+    /// Whether this is a debug build: the page installs its acceptance hook only then.
+    debug: bool,
+    active: String,
+    tabs: Vec<TabOut>,
+}
+
+fn home(app: &AppHandle) -> Option<std::path::PathBuf> {
+    app.path().home_dir().ok()
+}
+
+/// The panes page's view of the module.
+pub fn context(app: &AppHandle) -> PaneContext {
+    let switches = app.state::<Switches>();
+    let tabs = switches
+        .tabs
+        .lock()
+        .map(|tabs| tabs.clone())
+        .unwrap_or_default();
+    let home = home(app);
+    PaneContext {
+        view: switches.runtime().view.as_str(),
+        agent: settings(app).agent.as_str(),
+        debug: cfg!(debug_assertions),
+        active: tabs.active,
+        tabs: tabs
+            .list
+            .iter()
+            .map(|tab| TabOut {
+                id: tab.id.clone(),
+                name: tab.name.clone(),
+                kind: tab.kind.as_str(),
+                fell_back: tab.kind == TabKind::Project
+                    && tab_folder(&tab.root, home.as_deref(), &Path::is_dir).fell_back,
+            })
+            .collect(),
+    }
+}
+
+/// Where a terminal opened in `tab` starts: the project's folder, or home.
+pub fn folder_for(app: &AppHandle, tab: Option<&str>) -> WorkingDirectory {
+    let root = tab
+        .and_then(|id| {
+            let switches = app.state::<Switches>();
+            let tabs = switches.tabs.lock().ok()?;
+            tabs.list
+                .iter()
+                .find(|known| known.id == id && known.kind == TabKind::Project)
+                .map(|known| known.root.clone())
+        })
+        .unwrap_or_default();
+    tab_folder(&root, home(app).as_deref(), &Path::is_dir)
+}
+
+/// What a new terminal runs besides its shell: nothing, or the switched-on agent's command.
+pub fn agent_command(app: &AppHandle) -> Option<String> {
+    let command = settings(app).agent.command()?;
+    if cfg!(debug_assertions)
+        && let Some(stand_in) =
+            std::env::var_os(AGENT_OVERRIDE_VAR).filter(|value| !value.is_empty())
+    {
+        return Some(stand_in.to_string_lossy().into_owned());
+    }
+    Some(command.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tab(id: &str, name: &str, kind: Option<&str>, root: Option<&str>) -> TabIn {
+        TabIn {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            kind: kind.map(str::to_owned),
+            root: root.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn a_start_follows_the_file_and_a_debug_flag_turns_the_module_on_for_one_run() {
+        let off = PanesSettings::default();
+        let on = PanesSettings {
+            enabled: true,
+            view: PaneView::Canvas,
+            ..PanesSettings::default()
+        };
+        if SUPPORTED {
+            assert_eq!(Runtime::at_start(&off, None).shown(), None);
+            assert_eq!(Runtime::at_start(&on, None).shown(), Some(PaneView::Canvas));
+            assert_eq!(
+                Runtime::at_start(&off, Some(PaneView::Grid)).shown(),
+                Some(PaneView::Grid)
+            );
+        } else {
+            assert_eq!(Runtime::at_start(&on, Some(PaneView::Grid)).shown(), None);
+        }
+    }
+
+    #[test]
+    fn the_tabs_always_start_with_all_and_keep_a_root_only_for_a_project() {
+        let tabs = read_tabs(
+            "t2",
+            &[
+                tab("t1", "notes", Some("manual"), Some(r"~\ignored")),
+                tab("all", "All", Some("manual"), None),
+                tab("t2", "nazar", Some("project"), Some(r"~\src\nazar")),
+                tab("t2", "again", Some("project"), Some(r"~\elsewhere")),
+                tab("t3", "rootless", Some("project"), None),
+                tab("", "nameless", None, None),
+            ],
+        );
+        let ids: Vec<&str> = tabs.list.iter().map(|tab| tab.id.as_str()).collect();
+        assert_eq!(ids, ["all", "t1", "t2", "t3"]);
+        assert_eq!(tabs.active, "t2");
+        assert_eq!(tabs.list[1].kind, TabKind::Manual);
+        assert_eq!(tabs.list[1].root, "", "a manual tab owns no folder");
+        assert_eq!(tabs.list[2].kind, TabKind::Project);
+        assert_eq!(tabs.list[2].root, r"~\src\nazar", "the first t2 wins");
+        assert_eq!(
+            tabs.list[3].kind,
+            TabKind::Manual,
+            "a project with no root is manual"
+        );
+
+        let unknown = read_tabs("gone", &[tab("t1", "one", None, None)]);
+        assert_eq!(unknown.active, ALL_TAB, "an active tab nobody sent is All");
+        assert_eq!(
+            unknown.list[0],
+            all_tab("All"),
+            "All is there even when not sent"
+        );
+    }
+
+    #[test]
+    fn the_three_canvas_commands_are_declared_registered_and_granted_to_the_canvas_alone() {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let build = std::fs::read_to_string(dir.join("build.rs")).expect("build.rs");
+        let main = std::fs::read_to_string(dir.join("src").join("main.rs")).expect("main.rs");
+        for command in ["get_panes", "set_panes", "set_tabs"] {
+            assert!(
+                build.contains(&format!("\"{command}\"")),
+                "build.rs: {command}"
+            );
+            assert!(
+                main.contains(&format!("switches::{command}")),
+                "main.rs: {command}"
+            );
+            let permission = format!("\"allow-{}\"", command.replace('_', "-"));
+            let mut granted_by = Vec::new();
+            for entry in std::fs::read_dir(dir.join("capabilities")).expect("capabilities") {
+                let path = entry.expect("an entry").path();
+                let text = std::fs::read_to_string(&path).expect("readable");
+                if text.contains(&permission) {
+                    granted_by.push(path.file_name().map(|n| n.to_string_lossy().into_owned()));
+                }
+            }
+            assert_eq!(granted_by, [Some("canvas.json".to_owned())], "{command}");
+        }
+    }
+
+    #[test]
+    fn the_tabs_kept_are_bounded_whatever_the_page_sends() {
+        let many: Vec<TabIn> = (0..(MAX_TABS + 50))
+            .map(|n| {
+                tab(
+                    &format!("t{n}"),
+                    &"x".repeat(500),
+                    Some("project"),
+                    Some(&"~/y".repeat(900)),
+                )
+            })
+            .collect();
+        let tabs = read_tabs(&"z".repeat(500), &many);
+        assert!(tabs.list.len() <= MAX_TABS + 1);
+        assert!(
+            tabs.list
+                .iter()
+                .all(|tab| tab.name.chars().count() <= MAX_NAME
+                    && tab.root.chars().count() <= MAX_ROOT
+                    && tab.id.chars().count() <= MAX_ID)
+        );
+    }
+}

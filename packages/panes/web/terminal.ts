@@ -172,6 +172,8 @@ export interface TerminalHooks {
 export class PaneTerminal {
   /** The shell's id, once `pane_open` has answered. */
   id: number | null = null;
+  /** N-WP26: the tab's folder could not be found, and the shell opened this one at home. */
+  fellBack = false;
   /** `undefined` while running; the exit code (or `null`, unknown) once it has exited. */
   exit: number | null | undefined = undefined;
   closed = false;
@@ -191,7 +193,8 @@ export class PaneTerminal {
 
   constructor(
     readonly key: string,
-    readonly folder: string,
+    /** The canvas tab it is opened for, by id: the shell decides that tab's folder. */
+    readonly tab: string,
     size: PtySize,
     host: HTMLElement,
     private readonly hooks: TerminalHooks,
@@ -223,12 +226,14 @@ export class PaneTerminal {
     const output = channel<unknown>();
     output.onmessage = (message) => this.receive(message);
     try {
-      this.id = await invoke<number>('pane_open', {
-        cwd: this.folder,
+      const opened = await invoke<{ readonly id: number; readonly fellBack: boolean }>('pane_open', {
+        tab: this.tab,
         cols: this.openedAt.cols,
         rows: this.openedAt.rows,
         channel: output,
       });
+      this.id = opened.id;
+      this.fellBack = opened.fellBack;
     } catch (error) {
       this.hooks.onOpened(String(error));
       return;

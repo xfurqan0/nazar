@@ -25,6 +25,7 @@
 
 use std::path::PathBuf;
 
+use nazar_shell::views::{Agent, PaneView};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -128,6 +129,20 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remotes: Vec<String>,
 
+    /// N-WP26: the terminals module's three switches and its view.
+    ///
+    /// Absent — every machine until somebody turns the module on — is the defaults: off,
+    /// an empty shell in every terminal, and the two side by side for when it is turned on.
+    /// Read tolerantly, as [`lenient_port`] reads the port: a value this build does not
+    /// know reads as the default for that one field and costs nothing else, and an object
+    /// key it does not know is kept for the build that wrote it.
+    #[serde(
+        default,
+        deserialize_with = "lenient_panes",
+        skip_serializing_if = "PanesSettings::is_default"
+    )]
+    pub panes: PanesSettings,
+
     /// Everything this build did not recognise, kept so it survives a round trip.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -192,6 +207,74 @@ where
         .filter(|port| *port > 0))
 }
 
+/// N-WP26: `desktop.json`'s `panes` object.
+///
+/// ```json
+/// "panes": { "enabled": false, "agent": "none", "view": "split" }
+/// ```
+///
+/// **Off on install, and an empty shell on install.** `enabled` is what makes the terminals'
+/// webview exist at all; `agent` is the `claude` and `codex` switches, one value so they
+/// cannot both be on; `view` means something only while `enabled` is.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PanesSettings {
+    /// Whether the terminals module is on.
+    pub enabled: bool,
+    /// What a new terminal starts besides its shell.
+    pub agent: Agent,
+    /// How the window shows the canvas and the grid.
+    pub view: PaneView,
+    /// Keys of the object this build did not recognise.
+    pub extra: Map<String, Value>,
+}
+
+impl PanesSettings {
+    /// Whether this is what an absent key means, so it need not be written.
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        *self == PanesSettings::default()
+    }
+}
+
+impl Serialize for PanesSettings {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = Map::new();
+        map.insert("enabled".to_owned(), Value::Bool(self.enabled));
+        map.insert("agent".to_owned(), Value::from(self.agent.as_str()));
+        map.insert("view".to_owned(), Value::from(self.view.as_str()));
+        for (key, value) in &self.extra {
+            map.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+        map.serialize(serializer)
+    }
+}
+
+/// Read the `panes` object one field at a time: a field that is missing, of the wrong type
+/// or of a value this build does not know is the default for that field, and nothing else
+/// is lost — not the other two fields, and not the rest of the document.
+fn lenient_panes<'de, D>(deserializer: D) -> Result<PanesSettings, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<Value>::deserialize(deserializer)?;
+    let Some(Value::Object(mut object)) = raw else {
+        return Ok(PanesSettings::default());
+    };
+    let enabled = object.remove("enabled").and_then(|value| value.as_bool());
+    let agent = object
+        .remove("agent")
+        .and_then(|value| value.as_str().and_then(Agent::parse));
+    let view = object
+        .remove("view")
+        .and_then(|value| value.as_str().and_then(PaneView::parse));
+    Ok(PanesSettings {
+        enabled: enabled.unwrap_or(false),
+        agent: agent.unwrap_or_default(),
+        view: view.unwrap_or_default(),
+        extra: object,
+    })
+}
+
 impl Default for Config {
     fn default() -> Self {
         Config {
@@ -200,6 +283,7 @@ impl Default for Config {
             port: None,
             task_text: default_task_text(),
             remotes: Vec::new(),
+            panes: PanesSettings::default(),
             extra: Map::new(),
         }
     }
@@ -328,6 +412,21 @@ impl Config {
         }
         self.remotes = wanted;
         self.save()?;
+        Ok(true)
+    }
+
+    /// N-WP26: replace the terminals module's settings. Returns whether anything was
+    /// written; settings that did not change write nothing.
+    pub fn set_panes(&mut self, next: PanesSettings) -> Result<bool, String> {
+        if self.panes == next {
+            return Ok(false);
+        }
+        let before = std::mem::replace(&mut self.panes, next);
+        if let Err(error) = self.save() {
+            // What the file says and what this build holds must not disagree.
+            self.panes = before;
+            return Err(error);
+        }
         Ok(true)
     }
 
@@ -705,6 +804,119 @@ mod tests {
         assert_eq!(
             read.remotes(),
             vec!["box".to_owned(), "build-box".to_owned()]
+        );
+    }
+
+    /* ---- N-WP26: the terminals module ------------------------------- */
+
+    #[test]
+    fn a_fresh_machine_has_the_terminals_off_an_empty_shell_and_writes_no_key() {
+        let config = Config::default();
+        assert!(!config.panes.enabled, "off on install");
+        assert_eq!(config.panes.agent, Agent::None, "an empty shell on install");
+        assert_eq!(config.panes.view, PaneView::Split);
+        let json = serde_json::to_string(&config).expect("serialised");
+        assert!(!json.contains("panes"), "{json}");
+
+        // A file from before N-WP26 reads the same way.
+        let scratch = Scratch::new("panes-absent");
+        std::fs::write(scratch.file(), r#"{"schemaVersion":1,"autostart":true}"#).expect("seeded");
+        let read = Config::read(&scratch.file()).expect("read");
+        assert_eq!(read.panes, PanesSettings::default());
+    }
+
+    #[test]
+    fn the_terminals_settings_survive_a_round_trip() {
+        let scratch = Scratch::new("panes-round-trip");
+        let config = Config {
+            panes: PanesSettings {
+                enabled: true,
+                agent: Agent::Codex,
+                view: PaneView::Grid,
+                extra: Map::new(),
+            },
+            ..Config::default()
+        };
+        config.write(&scratch.file()).expect("written");
+        let text = std::fs::read_to_string(scratch.file()).expect("re-read");
+        assert!(
+            text.contains(r#""enabled": true"#)
+                && text.contains(r#""agent": "codex""#)
+                && text.contains(r#""view": "grid""#),
+            "{text}"
+        );
+        assert_eq!(Config::read(&scratch.file()).expect("read back"), config);
+    }
+
+    #[test]
+    fn a_terminals_value_nobody_knows_costs_that_one_field_and_nothing_else() {
+        let scratch = Scratch::new("panes-tolerant");
+        for (body, enabled, agent, view) in [
+            (
+                r#"{"autostart":true,"panes":{"enabled":true,"agent":"both","view":"grid"}}"#,
+                true,
+                Agent::None,
+                PaneView::Grid,
+            ),
+            (
+                r#"{"autostart":true,"panes":{"enabled":"yes","agent":"claude","view":"sideways"}}"#,
+                false,
+                Agent::Claude,
+                PaneView::Split,
+            ),
+            (
+                r#"{"autostart":true,"panes":"on"}"#,
+                false,
+                Agent::None,
+                PaneView::Split,
+            ),
+            (
+                r#"{"autostart":true,"panes":null}"#,
+                false,
+                Agent::None,
+                PaneView::Split,
+            ),
+            (
+                r#"{"autostart":true,"panes":{"agent":7}}"#,
+                false,
+                Agent::None,
+                PaneView::Split,
+            ),
+        ] {
+            std::fs::write(scratch.file(), body).expect("seeded");
+            let read = Config::read(&scratch.file()).expect("the document still parses");
+            assert_eq!(
+                (read.panes.enabled, read.panes.agent, read.panes.view),
+                (enabled, agent, view),
+                "{body}"
+            );
+            assert!(read.autostart, "the other settings survive it: {body}");
+        }
+    }
+
+    #[test]
+    fn a_terminals_key_from_a_newer_build_is_kept() {
+        let scratch = Scratch::new("panes-newer");
+        std::fs::write(
+            scratch.file(),
+            r#"{"panes":{"enabled":true,"agent":"none","view":"canvas","arrangement":{"t1":[1]}}}"#,
+        )
+        .expect("seeded");
+        let read = Config::read(&scratch.file()).expect("read");
+        assert!(read.panes.enabled);
+        assert_eq!(read.panes.view, PaneView::Canvas);
+        read.write(&scratch.file()).expect("written");
+        let text = std::fs::read_to_string(scratch.file()).expect("re-read");
+        assert!(text.contains("arrangement"), "{text}");
+    }
+
+    #[test]
+    fn setting_the_terminals_to_what_they_already_are_writes_nothing() {
+        let mut config = Config::default();
+        assert!(
+            !config
+                .set_panes(PanesSettings::default())
+                .expect("no write needed")
         );
     }
 
