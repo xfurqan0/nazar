@@ -32,15 +32,17 @@
  * asks this page to *show this pane*: its tab comes forward, a zoom that hides it is undone,
  * the pane is marked for a moment and the keyboard goes into its terminal.
  */
-import type { Grip, Metrics, PaneFit, Resize } from '../src/grid.ts';
+import type { Grip, Metrics, PaneFit, PtySize, Resize } from '../src/grid.ts';
 import { foreignScale, GridModel, paneAt, previewScale, ptyBox, WEBGL_BUDGET } from '../src/grid.ts';
 import { badgeFor, freshReveal, linksByTerminal } from '../src/links.ts';
 import type { PaneLink, Reveal } from '../src/links.ts';
 import { ALL_TAB, TabBook } from '../src/tabs.ts';
 import type { ShellTab } from '../src/tabs.ts';
 import type { Rect } from '../src/tree.ts';
-import { toStored } from '../src/tree.ts';
-import { calls, invoke } from './ipc.ts';
+import { ids, readPaneTab, renameLeaves, toStored } from '../src/tree.ts';
+import { Asker } from './ask.ts';
+import type { AskElements, Question } from './ask.ts';
+import { calls, generation, invoke } from './ipc.ts';
 import { PaneTerminal, webglContexts } from './terminal.ts';
 
 /** What the shell tells the page (`pane_context`): never a folder, only tabs by id and name. */
@@ -59,7 +61,29 @@ export interface PaneContext {
    * before it reloaded opens nothing.
    */
   readonly generation?: number;
+  /** N-WP28: whether the grid is on screen — the only time a tab is brought back. */
+  readonly shown?: boolean;
+  /** N-WP28: the quit question, while one is out. */
+  readonly ask?: Question | null;
+  /** N-WP28: the words of the bar's Close all, in the machine's language. */
+  readonly strings?: { readonly closeAll: string; readonly closeAllTitle: string };
 }
+
+/** What `pane_restore` answers (N-WP28): a tab's grid with a slot at each leaf, or why not. */
+interface Restored {
+  readonly state: 'restored' | 'nothing' | 'later';
+  readonly manual?: boolean;
+  readonly tree?: unknown;
+}
+
+/** What `pane_close` answers (N-WP28). */
+interface Closing {
+  readonly closed: boolean;
+  readonly ask?: Question | null;
+}
+
+/** How long after a finished change the arrangement is proposed, so a burst is one write. */
+const PROPOSE_MS = 150;
 
 /** How long a pane shown by a jump stays marked. */
 const REVEAL_MS = 1600;
@@ -124,6 +148,9 @@ export interface GridElements {
   /** N-WP26: the tab strip and the view control in the bar. */
   readonly tabs: HTMLElement;
   readonly views: HTMLElement;
+  /** N-WP28: Close all, and the question asked before an agent is ended. */
+  readonly closeAll: HTMLButtonElement;
+  readonly ask: AskElements;
 }
 
 export class GridPage {
@@ -149,11 +176,23 @@ export class GridPage {
   /** N-WP27: the last *show this pane* acted on, and how many have been. */
   private revealSerial = 0;
   private revealed = 0;
+  /** N-WP28: the canvas tabs this page has asked to bring back, by id. */
+  private readonly asked = new Set<string>();
+  /** N-WP28: restores in flight; the arrangement is not proposed while one is. */
+  private restoring = 0;
+  /** N-WP28: how many terminals restores opened, for the acceptance script. */
+  private restoredCount = 0;
+  private proposing = 0;
+  private proposals = 0;
+  /** N-WP28: the question asked before an agent is ended, and the last quit it asked. */
+  private readonly asker: Asker;
+  private quitSerial = 0;
 
   constructor(
     private readonly elements: GridElements,
     metrics: Metrics,
   ) {
+    this.asker = new Asker(elements.ask);
     this.models.set(ALL_TAB, new GridModel(this.measureBox(), metrics));
     this.grips = document.createElement('div');
     this.grips.className = 'grips';
@@ -219,6 +258,180 @@ export class GridPage {
       this.revealSerial = reveal.serial;
       this.reveal(reveal.terminal);
     }
+    // N-WP28.
+    if (context.strings !== undefined) {
+      this.elements.closeAll.textContent = context.strings.closeAll;
+      this.elements.closeAll.title = context.strings.closeAllTitle;
+      this.elements.closeAll.hidden = false;
+    }
+    // A tab the canvas removed: its terminals moved to All, and the arrangement says so.
+    if (adopted.length > 0 || gone.length > 0) this.scheduleProposal();
+    this.askToQuit(context.ask ?? null);
+    this.maybeRestore();
+  }
+
+  /* ---- what is remembered (N-WP28) ---------------------------------- */
+
+  /**
+   * Bring the tab on screen back as it was arranged — once per tab in this page's life, and
+   * only while the grid is on screen and no quit is being asked. The shell decides the rest
+   * (`apps/desktop/src/remember.rs`): it answers `later` when it is not the time after all,
+   * and the tab is asked again next time.
+   */
+  private maybeRestore(): void {
+    const context = this.context;
+    if (context?.shown !== true || (context.ask ?? null) !== null) return;
+    const tab = this.book.tab(this.shownTab);
+    if (tab === undefined || this.asked.has(tab.id)) return;
+    this.asked.add(tab.id);
+    this.restoring += 1;
+    void invoke<Restored | null>('pane_restore', { generation: generation(), tab: tab.id })
+      .then((restored) => {
+        if (restored === null || restored.state === 'later') {
+          this.asked.delete(tab.id);
+          return;
+        }
+        if (restored.state === 'restored') this.restoreTab(tab.key, tab.id, restored);
+      })
+      .catch(() => this.asked.delete(tab.id))
+      .finally(() => {
+        this.restoring -= 1;
+        this.scheduleProposal();
+      });
+  }
+
+  /**
+   * Put a restored tab's panes on the page and open each one's terminal from its slot. The
+   * tree is read as the stored form is (`readPaneTab`), its slots become this page's keys,
+   * and every terminal opens as a plain shell in the folder the shell kept — the page never
+   * learns which. Nothing takes the keyboard: nobody asked for these by typing.
+   */
+  private restoreTab(key: string, tabId: string, restored: Restored): void {
+    if (this.book.tab(key) === undefined) return;
+    const read = readPaneTab({ manual: restored.manual === true, tree: restored.tree });
+    const slots = ids(read.tree).filter((slot) => /^\d{1,10}$/u.test(slot));
+    if (slots.length === 0) return;
+    const keys = new Map<string, string>();
+    for (const slot of slots) {
+      this.made += 1;
+      keys.set(slot, `p${this.made}`);
+    }
+    const tree = renameLeaves(read.tree, (slot) => keys.get(slot));
+    for (const pane of keys.values()) this.book.open(pane, key);
+    const { opened, resizes: own } = this.gridOf(key).restore({ tree, manual: read.manual });
+    const resizes = [...own];
+    if (key !== ALL_TAB) {
+      for (const pane of keys.values()) resizes.push(...this.everything.add(pane, { foreign: true }).resizes);
+    }
+    const terminals: PaneTerminal[] = [];
+    for (const [slot, pane] of keys) {
+      const size = opened.get(pane);
+      if (size === undefined) continue;
+      terminals.push(this.mount(pane, tabId, size, Number(slot)));
+    }
+    this.restoredCount += terminals.length;
+    this.paintTabs();
+    this.apply(resizes);
+    for (const terminal of terminals) {
+      void terminal.open().then(() => {
+        this.describe(terminal.key);
+        this.scheduleProposal();
+      });
+    }
+  }
+
+  /**
+   * Tell the shell how the grids are arranged now, a moment after a finished change: a
+   * terminal opened or closed, a drag let go, a swap, *even out*, a tab the canvas removed.
+   * Never during a gesture — its end proposes — and not while a terminal is still opening
+   * or a tab is being brought back, whose ends propose too. Each leaf is the shell's id for
+   * the terminal; All sends only the terminals it owns, never another tab's. The shell keeps
+   * what it can check and decides each terminal's folder itself.
+   */
+  private scheduleProposal(): void {
+    clearTimeout(this.proposing);
+    this.proposing = window.setTimeout(() => this.propose(), PROPOSE_MS);
+  }
+
+  private propose(): void {
+    if (this.gesture !== null || this.restoring > 0) return;
+    for (const pane of this.panes.values()) {
+      if (pane.terminal.id === null && !pane.terminal.failed && !pane.terminal.closed) return;
+    }
+    const tabs: { tab: string; manual: boolean; tree: unknown }[] = [];
+    for (const [key, model] of this.models) {
+      const tab = this.book.tab(key);
+      if (tab === undefined) continue;
+      const tree = renameLeaves(model.tab.tree, (pane) => {
+        if (model.isForeign(pane)) return undefined;
+        const id = this.panes.get(pane)?.terminal.id;
+        return id === null || id === undefined ? undefined : String(id);
+      });
+      tabs.push({ tab: tab.id, manual: model.tab.manual, tree: toStored({ tree, manual: model.tab.manual }).tree });
+    }
+    this.proposals += 1;
+    void invoke('pane_arrange', { generation: generation(), tabs }).catch(() => {});
+  }
+
+  /* ---- asking before an agent ends (N-WP28) ------------------------- */
+
+  /** Whether a question is on screen; the grid's shortcuts wait until it is answered. */
+  get asking(): boolean {
+    return this.asker.open;
+  }
+
+  /**
+   * The quit question, as the shell holds it: drawn when it is new, said to be on screen,
+   * and answered; taken away when the shell called it off.
+   */
+  private askToQuit(question: Question | null): void {
+    if (question === null) {
+      if (this.asker.isShowing('quit')) this.asker.dismiss();
+      return;
+    }
+    if (question.serial <= this.quitSerial) return;
+    this.quitSerial = question.serial;
+    this.cancelGesture();
+    const answer = this.asker.ask(question);
+    void invoke('pane_answer', { serial: question.serial, answer: 'shown' }).catch(() => {});
+    void answer.then((end) => {
+      void invoke('pane_answer', { serial: question.serial, answer: end ? 'end' : 'keep' }).catch(() => {});
+    });
+  }
+
+  /**
+   * Close terminals, asking first when the shell says an agent would end. A terminal still
+   * opening has nothing in it yet, and closes here; the shell ends it as it opens.
+   */
+  private closeAsking(keys: readonly string[], confirmed = false): void {
+    const opening = keys.filter((key) => this.panes.get(key)?.terminal.id === null);
+    if (opening.length > 0) this.remove(opening, true);
+    const live = keys.filter((key) => !opening.includes(key) && this.panes.has(key));
+    const terminalIds = live.map((key) => this.panes.get(key)?.terminal.id).filter((id): id is number => typeof id === 'number');
+    if (terminalIds.length === 0) return;
+    const args = terminalIds.length === 1 ? { id: terminalIds[0], confirmed } : { ids: terminalIds, confirmed };
+    void invoke<Closing>('pane_close', args)
+      .then((answer) => {
+        if (answer.closed) {
+          this.remove(live, false);
+          return;
+        }
+        const question = answer.ask;
+        if (question === null || question === undefined) return;
+        this.cancelGesture();
+        void this.asker.ask(question).then((end) => {
+          if (end) this.closeAsking(live, true);
+        });
+      })
+      // The shell no longer has them: there is nothing left to end, only the panes to take away.
+      .catch(() => this.remove(live, false));
+  }
+
+  /** Close all: every terminal the tab on screen owns — on All, every terminal. */
+  closeTab(): void {
+    this.cancelGesture();
+    const keys = this.shownTab === ALL_TAB ? [...this.panes.keys()] : this.book.members(this.shownTab);
+    if (keys.length > 0) this.closeAsking(keys);
   }
 
   /**
@@ -253,6 +466,8 @@ export class GridPage {
     this.render(false);
     this.renderers();
     this.paintTabs();
+    // N-WP28: the first time a tab is shown, it comes back as it was arranged.
+    this.maybeRestore();
   }
 
   /** The grid's own view control: the shell answers with what it is now. */
@@ -316,55 +531,90 @@ export class GridPage {
     const key = `p${this.made}`;
     const owner = this.book.open(key, this.shownTab);
     const tabId = this.book.tab(owner)?.id ?? ALL_TAB;
-    const pane = this.build(key);
     const { opened, resizes: own } = this.gridOf(owner).add(key);
     const resizes = [...own];
     if (owner !== ALL_TAB) resizes.push(...this.everything.add(key, { foreign: true }).resizes);
-    const terminal = new PaneTerminal(key, tabId, opened, pane.host, {
-      onOpened: (error) => {
-        if (error !== undefined) pane.meta.textContent = `could not open: ${error}`;
-        this.describe(key);
-      },
-      onExit: () => this.describe(key),
-      onContextLoss: () => this.renderers(),
-      onFocus: () => this.activate(key),
+    const terminal = this.mount(key, tabId, opened);
+    this.paintTabs();
+    this.apply(resizes);
+    void terminal.open().then(() => {
+      this.describe(key);
+      // N-WP28: a new terminal is a change to the arrangement.
+      this.scheduleProposal();
     });
+    terminal.focus();
+    return key;
+  }
+
+  /** A pane on the page and its terminal, not opened yet. `slot`: a restored one (N-WP28). */
+  private mount(key: string, tabId: string, size: PtySize, slot?: number): PaneTerminal {
+    const pane = this.build(key);
+    const terminal = new PaneTerminal(
+      key,
+      tabId,
+      size,
+      pane.host,
+      {
+        onOpened: (error) => {
+          if (error !== undefined) pane.meta.textContent = `could not open: ${error}`;
+          this.describe(key);
+        },
+        onExit: () => this.describe(key),
+        onContextLoss: () => this.renderers(),
+        onFocus: () => this.activate(key),
+      },
+      slot,
+    );
     // The grid's shortcuts reach it from inside a terminal too, and the terminal never
     // sees them; every other key is the program's.
     terminal.term.attachCustomKeyEventHandler((event) => !this.shortcut(event));
     this.panes.set(key, { ...pane, terminal, drawn: null });
     this.describe(key);
-    this.paintTabs();
-    this.apply(resizes);
-    void terminal.open().then(() => this.describe(key));
-    terminal.focus();
-    return key;
+    return terminal;
   }
 
-  /** Close a terminal: its shell and everything under it end; its space goes to the others. */
+  /**
+   * Close a terminal: its shell and everything under it end; its space goes to the others.
+   * N-WP28: when an agent runs in it, the shell says so and the person is asked first.
+   */
   close(key: string | null = this.active): void {
-    if (key === null) return;
-    const pane = this.panes.get(key);
-    if (pane === undefined) return;
+    if (key === null || !this.panes.has(key)) return;
     this.cancelGesture();
-    pane.terminal.close();
-    pane.root.remove();
-    this.panes.delete(key);
-    if (this.active === key) this.active = null;
-    const owner = this.book.owner(key);
+    this.closeAsking([key]);
+  }
+
+  /**
+   * Take panes off the page. `tell`: their terminals still have to be closed in the shell —
+   * a terminal still opening; otherwise the shell has closed them already.
+   */
+  private remove(keys: readonly string[], tell: boolean): void {
     const resizes: Resize[] = [];
-    if (owner !== undefined && owner !== ALL_TAB) resizes.push(...(this.models.get(owner)?.close(key).resizes ?? []));
-    resizes.push(...this.everything.close(key).resizes);
-    this.book.close(key);
+    let removed = false;
+    for (const key of keys) {
+      const pane = this.panes.get(key);
+      if (pane === undefined) continue;
+      removed = true;
+      pane.terminal.close({ tell });
+      pane.root.remove();
+      this.panes.delete(key);
+      if (this.active === key) this.active = null;
+      const owner = this.book.owner(key);
+      if (owner !== undefined && owner !== ALL_TAB) resizes.push(...(this.models.get(owner)?.close(key).resizes ?? []));
+      resizes.push(...this.everything.close(key).resizes);
+      this.book.close(key);
+    }
+    if (!removed) return;
     this.paintTabs();
     this.apply(resizes);
     const next = this.model.ids[0];
     if (next !== undefined) this.panes.get(next)?.terminal.focus();
+    this.scheduleProposal();
   }
 
   /** *Even out*: the tab lays itself out again. */
   evenOut(): void {
     this.apply(this.model.evenOut().resizes);
+    this.scheduleProposal();
   }
 
   /** Zoom a terminal over the whole grid, or restore it. */
@@ -690,12 +940,15 @@ export class GridPage {
           this.render(false);
         } else {
           this.apply(this.model.endDrag().resizes);
+          // N-WP28: the drag ended; never before.
+          this.scheduleProposal();
         }
         return;
       }
       this.endLift(gesture);
       if (!cancelled && gesture.moving && gesture.target !== undefined) {
         this.apply(this.model.swap(gesture.key, gesture.target).resizes);
+        this.scheduleProposal();
       } else {
         this.renderGrips();
       }
@@ -723,7 +976,8 @@ export class GridPage {
    * restore the active one. Escape cancels a drag in progress. Returns whether it was one.
    */
   shortcut(event: KeyboardEvent): boolean {
-    if (event.type !== 'keydown') return false;
+    // N-WP28: a question on screen has the keyboard until it is answered.
+    if (event.type !== 'keydown' || this.asker.open) return false;
     if (event.key === 'Escape' && this.gesture !== null) {
       this.cancelGesture();
       event.preventDefault();
@@ -809,6 +1063,12 @@ export class GridPage {
       links: [...this.links.values()],
       revealSerial: this.revealSerial,
       revealed: this.revealed,
+      // N-WP28: what was brought back, what was proposed, and the question on screen.
+      shown: this.context?.shown ?? null,
+      restoreAsked: [...this.asked],
+      restoredTerminals: this.restoredCount,
+      proposals: this.proposals,
+      asking: this.asker.shown,
       tabs: this.book.tabs().map((tab) => ({ ...tab, members: tab.key === ALL_TAB ? [...this.panes.keys()] : this.book.members(tab.key) })),
       terminals: [...this.panes].map(([key, pane]) => {
         const owner = this.book.owner(key);

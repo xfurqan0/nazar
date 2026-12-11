@@ -541,6 +541,35 @@ export class GridModel {
   }
 
   /**
+   * N-WP28: a tab brought back from what was remembered, its leaves already this page's
+   * keys. An empty grid takes the tree as it was — re-tiled at this box if it lays itself
+   * out, with its ratios if a hand set them; a grid that already holds panes takes each one
+   * as a new terminal, as {@link add} would. Zoom ends. Every restored terminal's size comes
+   * back in `opened` and counts as told — the shell opens it at that size — and `resizes`
+   * are the panes already here whose size the newcomers changed.
+   */
+  restore(tab: PaneTab): Committed & { readonly opened: ReadonlyMap<string, PtySize> } {
+    this.cancelDrag();
+    this.zoomedId = null;
+    const present = new Set(ids(this.current.tree));
+    const incoming = ids(tab.tree).filter((id) => !present.has(id));
+    if (this.current.tree === null) {
+      this.current = tab.manual ? { tree: tab.tree, manual: true } : evenOut(tab, this.area, this.floor);
+    } else {
+      for (const id of incoming) this.current = addPane(this.current, id, this.area, this.floor);
+    }
+    const placed = this.placed();
+    const opened = new Map<string, PtySize>();
+    for (const id of incoming) {
+      const fit = placed.get(id)?.fit ?? fitPane(this.area, this.measured);
+      const size = { cols: fit.cols, rows: fit.rows };
+      opened.set(id, size);
+      this.sizes.set(id, size);
+    }
+    return { opened, ...this.commit() };
+  }
+
+  /**
    * A foreign pane becomes this grid's own — its tab went (N-WP26). `told` is the size its
    * pseudo-terminal already has, so it is resized only if this grid gives it another.
    */

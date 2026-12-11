@@ -29,6 +29,8 @@
       <nav id="tabs" class="bar__tabs" aria-label="Tabs"></nav>
       <button id="new" class="bar__button" type="button" title="Ctrl+Shift+T">New terminal</button>
       <button id="even" class="bar__button" type="button" title="Ctrl+Shift+E">Even out</button>
+      <!-- N-WP28: labelled by the shell, in the machine's language, once it has answered. -->
+      <button id="close-all" class="bar__button" type="button" hidden></button>
       <span id="status" class="bar__status" role="status">starting…</span>
       <div id="views" class="bar__views" role="group" aria-label="View">
         <button type="button" class="bar__view" data-view="canvas" title="The canvas alone">Canvas</button>
@@ -39,6 +41,20 @@
     <main id="grid" class="grid">
       <p id="empty" class="grid__empty" hidden>No terminal is open. <kbd>Ctrl+Shift+T</kbd> opens one.</p>
     </main>
+    <!--
+      N-WP28: the question asked before an agent is ended — closing a pane, a tab's worth of
+      panes, or quitting. Every word in it comes from the shell, which decides whether
+      anything would end; the keyboard starts on the button that ends nothing, and Escape is
+      that answer too.
+    -->
+    <dialog id="ask" class="ask" aria-labelledby="ask-title">
+      <p id="ask-title" class="ask__title"></p>
+      <ul id="ask-agents" class="ask__agents"></ul>
+      <div class="ask__buttons">
+        <button id="ask-keep" class="bar__button ask__keep" type="button"></button>
+        <button id="ask-end" class="bar__button ask__end" type="button"></button>
+      </div>
+    </dialog>
 
     <script src="vendor/xterm.js"></script>
     <script src="vendor/addon-webgl.js"></script>

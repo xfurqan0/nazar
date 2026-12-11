@@ -518,6 +518,34 @@ export function removeLeaf(tree: PaneNode | null, id: string): PaneNode | null {
 }
 
 /**
+ * N-WP28: the same tree with every leaf renamed by `rename`, and a leaf it answers
+ * `undefined` for taken out as {@link removeLeaf} takes one out. What a restored tab
+ * needs (the shell's slots become the page's keys) and what a proposal needs (the
+ * page's keys become the shell's terminal ids, a terminal still opening left out).
+ * Structure and ratios otherwise do not move.
+ */
+export function renameLeaves(
+  tree: PaneNode | null,
+  rename: (id: string) => string | undefined,
+): PaneNode | null {
+  if (tree === null) return null;
+  const gone: string[] = [];
+  const names = new Map<string, string>();
+  for (const id of ids(tree)) {
+    const to = rename(id);
+    if (to === undefined || names.has(id)) gone.push(id);
+    else names.set(id, to);
+  }
+  let kept: PaneNode | null = tree;
+  for (const id of gone) kept = removeLeaf(kept, id);
+  const visit = (node: PaneNode): PaneNode =>
+    node.kind === 'leaf'
+      ? leaf(names.get(node.id) ?? node.id)
+      : { kind: 'split', dir: node.dir, children: node.children.map(visit), ratios: [...node.ratios] };
+  return kept === null ? null : visit(kept);
+}
+
+/**
  * Exchange two terminals' places. Structure and ratios do not move, so in the
  * automatic mode the swapped order is also the order the next re-tile fills
  * the grid in. Either id unknown, or both the same, changes nothing.

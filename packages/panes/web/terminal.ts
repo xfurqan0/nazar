@@ -187,6 +187,8 @@ export class PaneTerminal {
   /** `undefined` while running; the exit code (or `null`, unknown) once it has exited. */
   exit: number | null | undefined = undefined;
   closed = false;
+  /** N-WP28: the shell refused to open it; it will never have an id. */
+  failed = false;
   readonly term: Terminal;
   private webglAddon: WebglAddon | null = null;
   private gl: WebGL2RenderingContext | null = null;
@@ -208,6 +210,11 @@ export class PaneTerminal {
     size: PtySize,
     host: HTMLElement,
     private readonly hooks: TerminalHooks,
+    /**
+     * N-WP28: a terminal a restore handed this page. The shell opens it in the folder it
+     * stored, as a plain shell; the page names the slot and never a folder.
+     */
+    private readonly slot?: number,
   ) {
     this.openedAt = size;
     this.term = makeTerminal(size);
@@ -238,6 +245,7 @@ export class PaneTerminal {
     try {
       const opened = await invoke<{ readonly id: number; readonly fellBack: boolean }>('pane_open', {
         tab: this.tab,
+        ...(this.slot === undefined ? {} : { slot: this.slot }),
         cols: this.openedAt.cols,
         rows: this.openedAt.rows,
         generation: generation(),
@@ -246,12 +254,13 @@ export class PaneTerminal {
       this.id = opened.id;
       this.fellBack = opened.fellBack;
     } catch (error) {
+      this.failed = true;
       this.hooks.onOpened(String(error));
       return;
     }
     if (this.closed) {
-      // Closed while it was opening.
-      await invoke('pane_close', { id: this.id }).catch(() => {});
+      // Closed while it was opening: nothing in it was ever on screen to be asked about.
+      await invoke('pane_close', { id: this.id, confirmed: true }).catch(() => {});
       return;
     }
     this.hooks.onOpened();
@@ -407,13 +416,16 @@ export class PaneTerminal {
     return out;
   }
 
-  /** End the shell and everything it started, and the terminal on the page. */
-  close(): void {
+  /**
+   * End the terminal on the page — and, unless the shell has already closed it
+   * (`tell: false`, N-WP28's close that asked first), its shell and everything it started.
+   */
+  close({ tell = true }: { readonly tell?: boolean } = {}): void {
     if (this.closed) return;
     this.closed = true;
     const id = this.id;
     this.dropWebgl();
     this.term.dispose();
-    if (id !== null) invoke('pane_close', { id }).catch(() => {});
+    if (id !== null && tell) invoke('pane_close', { id, confirmed: true }).catch(() => {});
   }
 }

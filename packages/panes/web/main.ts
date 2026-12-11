@@ -35,6 +35,15 @@ const grid = element('grid', HTMLElement);
 const empty = element('empty', HTMLElement);
 const tabs = element('tabs', HTMLElement);
 const views = element('views', HTMLElement);
+// N-WP28: Close all, and the question asked before an agent ends.
+const closeAll = element('close-all', HTMLButtonElement);
+const ask = {
+  dialog: element('ask', HTMLDialogElement),
+  title: element('ask-title', HTMLElement),
+  agents: element('ask-agents', HTMLElement),
+  end: element('ask-end', HTMLButtonElement),
+  keep: element('ask-keep', HTMLButtonElement),
+};
 
 const root = document.documentElement.style;
 root.setProperty('--pane-title', `${CHROME.title}px`);
@@ -55,7 +64,7 @@ async function start(): Promise<void> {
   }
   await document.fonts.ready;
   const measured = await measureCell();
-  const page = new GridPage({ grid, status, empty, tabs, views }, metricsFor(measured.cell));
+  const page = new GridPage({ grid, status, empty, tabs, views, closeAll, ask }, metricsFor(measured.cell));
   page.wireViews();
 
   const context = await invoke<PaneContext>('pane_context', {});
@@ -87,6 +96,7 @@ async function start(): Promise<void> {
 
   add.addEventListener('click', () => page.add());
   evenOut.addEventListener('click', () => page.evenOut());
+  closeAll.addEventListener('click', () => page.closeTab());
 
   // N-WP26s: reloading this page ends every terminal, so nothing on it reloads it. The shell
   // turns WebView2's browser keys off for this webview; this is the page's half, for a
@@ -111,6 +121,8 @@ async function start(): Promise<void> {
   // Shortcuts typed outside a terminal; inside one, the terminal hands them over itself.
   document.addEventListener('keydown', (event) => {
     if (event.target instanceof Element && event.target.closest('.xterm') !== null) return;
+    // N-WP28: Escape belongs to the question while one is on screen.
+    if (page.asking) return;
     if (page.shortcut(event)) return;
     if (event.key === 'Escape' && page.zoomed !== null) {
       event.preventDefault();

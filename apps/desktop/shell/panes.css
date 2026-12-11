@@ -456,3 +456,48 @@ body[data-dragging='swap'] * {
 .ghost[hidden] {
   display: none;
 }
+
+/* ---- N-WP28: the question asked before an agent is ended ---------- */
+
+.bar__button[hidden] {
+  display: none;
+}
+
+.ask {
+  max-width: min(520px, calc(100vw - 48px));
+  padding: 16px 18px 14px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bar);
+  color: var(--text);
+  font: inherit;
+}
+
+.ask::backdrop {
+  background: rgb(0 0 0 / 55%);
+}
+
+.ask__title {
+  margin: 0 0 8px;
+  font-weight: 600;
+}
+
+.ask__agents {
+  margin: 0 0 14px;
+  padding-left: 18px;
+  max-height: 40vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.ask__buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* Ending is the button that is not the default: the colour of a card waiting for you. */
+.ask__end {
+  border-color: #f2a93b;
+  color: #f2a93b;
+}

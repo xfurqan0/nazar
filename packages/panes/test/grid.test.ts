@@ -576,3 +576,42 @@ test('an empty model has nothing to draw, nothing to grip and nothing to tell', 
   const size: Size = model.floor;
   assert.deepEqual(size, paneFloor(METRICS));
 });
+
+/* ------------------------------------------------------------------ *
+ * N-WP28: a tab brought back
+ * ------------------------------------------------------------------ */
+
+test('restore: an empty grid takes a hand-set tree as it was, and every terminal opens at its fit', () => {
+  const model = new GridModel(GRID, METRICS);
+  const tree = row([0.3, 0.7], L('p1'), column([0.25, 0.75], L('p2'), L('p3')));
+  const { opened, resizes } = model.restore({ tree, manual: true });
+  assert.deepEqual(model.tab, { tree, manual: true }, 'the shape and the ratios, untouched');
+  assert.deepEqual(resizes, [], 'nobody was here to be resized');
+  assert.deepEqual([...opened.keys()], ['p1', 'p2', 'p3']);
+  for (const [id, size] of opened) {
+    assert.deepEqual(size, fitsOf(model).get(id), id);
+    assert.deepEqual(model.told(id), size, `${id} counts as told`);
+  }
+  assert.deepEqual(model.commit().resizes, [], 'a commit after it tells nobody again');
+});
+
+test('restore: an automatic tab is re-tiled at this box, in its order', () => {
+  const model = new GridModel(GRID, METRICS);
+  const tree = row([0.9, 0.1], L('p1'), L('p2'));
+  model.restore({ tree, manual: false });
+  assert.equal(model.tab.manual, false);
+  assert.deepEqual(model.ids, ['p1', 'p2']);
+  assert.deepEqual(model.tab, evenOut({ tree, manual: false }, GRID, model.floor), 'laid out again, not as stored');
+});
+
+test('restore: a grid that already holds panes takes the restored ones as new terminals', () => {
+  const { model } = grow(2);
+  const before = fitsOf(model);
+  const { opened, resizes } = model.restore({ tree: row([0.5, 0.5], L('r1'), L('r2')), manual: true });
+  assert.deepEqual(model.ids.slice(0, 2), [...before.keys()]);
+  assert.deepEqual(new Set(model.ids), new Set([...before.keys(), 'r1', 'r2']));
+  assert.deepEqual([...opened.keys()], ['r1', 'r2']);
+  assert.ok(resizes.every((one) => before.has(one.id)), 'only the panes already here are resized');
+  assert.ok(resizes.length > 0, 'and an automatic grid re-tiles them');
+  assert.equal(model.zoomed, null);
+});

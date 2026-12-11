@@ -29,6 +29,7 @@ import {
   normalise,
   readPaneTab,
   removeLeaf,
+  renameLeaves,
   resizeCorner,
   resizeEdge,
   resizePane,
@@ -1187,4 +1188,34 @@ test('paneScale over random panes: one factor, a pty box at the floor or above, 
       assertPaneScale(rect, floor, 'random pane');
     });
   }
+});
+
+/* ------------------------------------------------------------------ *
+ * N-WP28: renaming leaves — a restore's slots, a proposal's terminal ids
+ * ------------------------------------------------------------------ */
+
+test('renameLeaves renames every leaf and keeps the shape and the ratios', () => {
+  const tree = row([0.3, 0.7], L('7'), column([0.25, 0.75], L('8'), L('9')));
+  const renamed = renameLeaves(tree, (id) => `p${id}`);
+  assert.deepEqual(renamed, row([0.3, 0.7], L('p7'), column([0.25, 0.75], L('p8'), L('p9'))));
+  assert.deepEqual(tree, row([0.3, 0.7], L('7'), column([0.25, 0.75], L('8'), L('9'))), 'the input is not changed');
+  assert.equal(renameLeaves(null, (id) => id), null);
+});
+
+test('renameLeaves takes out a leaf it has no name for, as removeLeaf would', () => {
+  const tree = row([0.3, 0.7], L('a'), column([0.25, 0.75], L('b'), L('c')));
+  const kept = renameLeaves(tree, (id) => (id === 'b' ? undefined : id.toUpperCase()));
+  const expected = removeLeaf(tree, 'b');
+  assert.ok(expected !== null && kept !== null);
+  assert.deepEqual(ids(kept), ['A', 'C']);
+  assert.deepEqual(kept, renameLeaves(expected, (id) => id.toUpperCase()));
+  assert.equal(renameLeaves(L('x'), () => undefined), null, 'nothing named is nothing');
+});
+
+test('renameLeaves and toStored give the shell a tree readPaneTab reads back unchanged', () => {
+  const tab: PaneTab = { tree: row([0.4, 0.6], L('p1'), column([0.5, 0.5], L('p2'), L('p3'))), manual: true };
+  const ids3 = new Map([['p1', '11'], ['p2', '12'], ['p3', '13']]);
+  const stored = toStored({ tree: renameLeaves(tab.tree, (key) => ids3.get(key)), manual: tab.manual });
+  const back = readPaneTab(JSON.parse(JSON.stringify(stored)));
+  assert.deepEqual(back, { tree: row([0.4, 0.6], L('11'), column([0.5, 0.5], L('12'), L('13'))), manual: true });
 });
