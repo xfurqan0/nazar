@@ -127,8 +127,11 @@ this proves none of them can.
 **The desktop app writes exactly one file**, and the sentence above is still
 true of everything it shows you: the gate covers the whole of the JavaScript,
 which is all of the reading. The file is `%APPDATA%\nazar\desktop.json`, it
-holds whether you asked Windows to start Nazar at login, and it is written only
-when you toggle that switch. It is a *different file* from
+holds whether you asked Windows to start Nazar at login, and it is written when
+you change one of the desktop app's settings. With the terminals switched on it
+also holds, per canvas tab, how the terminals were arranged and the folder each
+one was opened in — paths on your machine, and never anything a terminal showed,
+typed or ran; a restart opens plain shells in those folders and never an agent. It is a *different file* from
 `%APPDATA%\nazar\config.json`, which belongs to the sibling project nazar-tray;
 they share a directory and nothing else. Turning the switch on also adds an
 entry under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, and turning it

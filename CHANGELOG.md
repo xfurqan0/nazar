@@ -43,6 +43,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no jump at all. Nothing a terminal prints is read for any of it, and the card
   names the canvas hands the desktop app stay in its memory: never written to
   disk, never logged.
+- **The terminals' arrangement is remembered, and nothing is ended without
+  asking.** Each tab's terminals — how the grid is split, the sizes you gave
+  them, and the folder each one was opened in — are kept in `desktop.json`, and
+  after a restart they come back as fresh, plain shells in those folders: never
+  an agent, whatever *start claude* or *start codex* says, and nothing is typed
+  into them. They come back only when the terminals are on screen, and a tab's
+  only the first time you show it — not when Nazar starts in the tray, and not
+  while the window shows the canvas alone. A folder that has gone opens at home
+  and says so. What a terminal showed, typed or ran is never kept. Closing a
+  terminal that has an agent running in it, closing all of a tab's terminals
+  (the new *Close all* in the terminals' bar), or quitting Nazar from the tray
+  first asks, and names every agent that would end — its kind and its card's
+  name. The question opens on the answer that ends nothing, and Escape is that
+  answer too; a terminal with no agent in it closes as before, without one. The
+  window's close button still only hides it. A quit ends within about two
+  seconds even while terminals are drawing, rather than whenever the window
+  next repainted.
 
 ### Changed
 

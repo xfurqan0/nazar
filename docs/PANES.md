@@ -122,9 +122,9 @@ management, the tray and the single-instance guard the shell already has, for no
   Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`; the acceptance test is killing `nazar.exe`
   from Task Manager and finding no `claude` or `codex` left. Linux and macOS use their own
   equivalent.
-- Until N-WP28 decides what a restart brings back, a terminal lives exactly as long as the
-  page that opened it: reloading the grid ends its terminals, because their output channels
-  belonged to the page that went (N-WP24).
+- A terminal lives exactly as long as the page that opened it: reloading the grid ends its
+  terminals, because their output channels belonged to the page that went (N-WP24). What
+  comes back is the arrangement, as fresh shells, when the grid is next on screen (N-WP28).
 
 **6. Platforms: Windows first, on blocks that are not Windows-only.** Like the shell and the
 jump, it is built and accepted on Windows first. Every block below is cross-platform, so
@@ -273,6 +273,38 @@ are off and its browser menu is shown only inside a terminal; a project tab's fo
 looked at off the window's thread; a tilde root cannot leave home through a drive, a root or
 `..`; a folder that will not open falls back to home; and the panes page is told a fixed
 sentence, never a path, when a terminal does not open.
+
+**Settled by N-WP28 (2026-12-12, PROJECT.md §8):** answer 2's last bullet and answer 5 hold
+as written. **What is kept** is `desktop.json`'s `panesArrangement`, a key of its own beside
+`panes` so a settings write and an arrangement write never carry a stale copy of each
+other: per canvas tab, the split tree, its ratios, whether a hand set a size, and each leaf's
+folder — the one the shell resolved when it spawned that terminal's shell, recorded with the
+terminal. The page proposes the tree after a finished change (a terminal opened or closed, a
+drag let go, a swap, *even out*, a tab the canvas removed; never during a drag) naming
+terminals by the shell's ids, and the shell keeps only its own open terminals, each once and
+in the tab it was opened for (All may hold a removed tab's), with the folder it recorded. The
+file is read as untrusted input (`nazar_shell::arrangement`): 32 tabs, 64 leaves a tab, 16
+levels, 1,024-character absolute local folders; anything past the bounds dropped whole, a
+malformed node with its subtree. **What comes back**, only when the grid is on screen —
+module on, a view that shows it, the window shown — and per tab the first time the page shows
+it: a tree of *slots*, never folders, each opened by `pane_open {slot}` as a plain shell in
+its stored folder, or at home with `fellBack` when the folder has gone; **never an agent**,
+whatever the switch, and nothing typed. A start in the tray, the canvas view and a tab not
+shown yet bring nothing back and lose nothing: only a tab the page has taken up in its
+lifetime (its generation) may be changed by it. An arrangement for a tab the canvas no
+longer has is not restored, and is forgotten only when the canvas reports its tabs in that
+run. **What ends**: `pane_close` asks the shell first, and the shell decides from the process
+tree — the links N-WP27 draws, plus a `claude`/`codex` executable under a pane no card
+accounts for (`nazar_shell::link::would_end`); anything that would end comes back as a
+question naming each agent by provider and card name, drawn by the page in a `<dialog>` that
+opens on *keep them running*, where Escape is the same answer. *Close all* in the bar closes
+a tab's worth (on All, every terminal) with one question; the tray's Quit asks one question
+naming every agent, after bringing the window and the grid forward. **A quit the page cannot
+ask** — not drawn within 5 s — is called off and ends nothing; a second Quit within a minute
+then quits (`nazar_shell::quit`). An OS shutdown or logoff never comes through any of it.
+The window's close button still hides. **Measured, not designed:** tao 0.35 leaves its event
+loop only at the first paint after an exit request, which with terminals drawing took 0.5 to
+18.7 s; the shell now does the exit work itself 2 s after a quit if the loop has not.
 
 ### Building blocks (surveyed 2026-10-27)
 
