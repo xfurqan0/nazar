@@ -113,5 +113,11 @@ pub mod task_text;
 pub mod transcript_tailer;
 pub mod wire;
 
+// Lane B: the other sources. Codex, the status-line captures, `limits.json`, the quota
+// source rule and the project status-line probe; each module documents itself.
+pub mod limits_file;
+pub mod quota;
+pub mod statusline_captures;
+
 /// The version every part of Nazar reports, from the workspace manifest.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
