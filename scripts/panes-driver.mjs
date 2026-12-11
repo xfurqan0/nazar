@@ -2,10 +2,13 @@
 // with a throwaway home, reaching its pages over WebView2's DevTools port, reading the
 // process table, and resizing the build's own hidden window by handle.
 //
-// **Nothing here sends input to a window.** Pointer and key events go through the DevTools
-// protocol into the build's own pages (`Input.dispatch*` on a page session), which reaches
-// that renderer and nothing else. The one window touched by handle is the build's own,
-// found by its pid and its title, and resized with `SWP_NOACTIVATE`; it is never shown.
+// **Nothing here sends input to a window, unless a script is run with `--os-input`.**
+// Pointer and key events go through the DevTools protocol into the build's own pages
+// (`Input.dispatch*` on a page session), which reaches that renderer and nothing else. The
+// one window touched by handle is the build's own, found by its pid and its title, and
+// resized with `SWP_NOACTIVATE`; it is never shown. The exception is `osInput` below, which
+// the keyboard acceptance uses only when asked: real `SendInput` clicks and keystrokes, into
+// the build's own shown window only, checked to be the foreground window before every key.
 //
 // **Nothing is ended by name.** Processes are ended by a pid this script started, or by a
 // pid recorded under that build whose creation time still matches.
@@ -282,6 +285,144 @@ $dw = ($w.R - $w.L) - ($c.R - $c.L); $dh = ($w.B - $w.T) - ($c.B - $c.T)
 ${steps}
 $r = New-Object N.W+RECT; [void][N.W]::GetClientRect($found, [ref]$r)
 @{ clientWidth = $r.R - $r.L; clientHeight = $r.B - $r.T; visible = [N.W]::IsWindowVisible($found) } | ConvertTo-Json -Compress
+`;
+  return JSON.parse(pwsh(script));
+}
+
+/* ---- real input, only when a script is asked for it ----------------- */
+
+const INPUT_API = String.raw`
+Add-Type -Namespace N -Name I -MemberDefinition @'
+[DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc p, System.IntPtr l);
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint pid);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(System.IntPtr h, System.Text.StringBuilder s, int n);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(System.IntPtr h, System.Text.StringBuilder s, int n);
+[DllImport("user32.dll")] public static extern bool GetClientRect(System.IntPtr h, out RECT r);
+[DllImport("user32.dll")] public static extern bool ClientToScreen(System.IntPtr h, ref POINT p);
+[DllImport("user32.dll")] public static extern System.IntPtr WindowFromPoint(POINT p);
+[DllImport("user32.dll")] public static extern System.IntPtr GetAncestor(System.IntPtr h, uint flags);
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr h);
+[DllImport("user32.dll")] public static extern uint SendInput(uint n, INPUT[] inputs, int size);
+[DllImport("user32.dll")] public static extern uint MapVirtualKeyEx(uint code, uint type, System.IntPtr hkl);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern short VkKeyScanEx(char c, System.IntPtr hkl);
+[DllImport("user32.dll")] public static extern System.IntPtr GetKeyboardLayout(uint tid);
+[DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
+[DllImport("user32.dll")] public static extern bool SetWindowPos(System.IntPtr h, System.IntPtr a, int x, int y, int cx, int cy, uint f);
+public delegate bool EnumProc(System.IntPtr h, System.IntPtr l);
+[StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+[StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+[StructLayout(LayoutKind.Sequential)] public struct MOUSEINPUT { public int dx, dy; public uint mouseData, dwFlags, time; public System.IntPtr extra; }
+[StructLayout(LayoutKind.Sequential)] public struct KEYBDINPUT { public ushort wVk, wScan; public uint dwFlags, time; public System.IntPtr extra; }
+[StructLayout(LayoutKind.Explicit)] public struct INPUTUNION { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
+[StructLayout(LayoutKind.Sequential)] public struct INPUT { public uint type; public INPUTUNION u; }
+public static uint ClickAt(int ax, int ay) {
+  INPUT[] a = new INPUT[3];
+  uint[] f = { 0x0001 | 0x8000 | 0x4000, 0x0002 | 0x8000 | 0x4000, 0x0004 | 0x8000 | 0x4000 };
+  for (int i = 0; i < 3; i++) { a[i].type = 0; a[i].u.mi.dx = ax; a[i].u.mi.dy = ay; a[i].u.mi.dwFlags = f[i]; }
+  return SendInput(3, a, Marshal.SizeOf(typeof(INPUT)));
+}
+public static uint Key(ushort vk, System.IntPtr hkl, bool up, bool extended) {
+  INPUT[] a = new INPUT[1];
+  a[0].type = 1; a[0].u.ki.wVk = vk; a[0].u.ki.wScan = (ushort)MapVirtualKeyEx(vk, 0, hkl);
+  a[0].u.ki.dwFlags = (up ? 2u : 0u) | (extended ? 1u : 0u);
+  return SendInput(1, a, Marshal.SizeOf(typeof(INPUT)));
+}
+'@
+function Describe([System.IntPtr] $h) {
+  if ($h -eq [System.IntPtr]::Zero) { return $null }
+  $p = [uint32]0; [void][N.I]::GetWindowThreadProcessId($h, [ref]$p)
+  $c = New-Object System.Text.StringBuilder 128; [void][N.I]::GetClassName($h, $c, 128)
+  return [ordered]@{ pid = $p; class = $c.ToString() }
+}
+`;
+
+/** Keys a token may name: nothing that closes, switches or reaches the system. */
+const NAMED_KEYS = { BACK: 0x08, RETURN: 0x0d, LEFT: 0x25, UP: 0x26, RIGHT: 0x27, DOWN: 0x28, HOME: 0x24, END: 0x23 };
+
+/**
+ * Real input into the build's own window: `SendInput`, the same path a mouse and a keyboard
+ * take, through Windows, WebView2's own window and the renderer. Used only by a script run
+ * with `--os-input`, because it moves the real pointer and types on the real keyboard queue.
+ *
+ * - `click`: the build's window is put on top (`SWP_NOACTIVATE`) and clicked at a client
+ *   point — only if that point is the build's own window, never another one over it. A click
+ *   is what activates a window for a person, and it does here.
+ * - `keys`: tokens — `ch:<c>` a character typed the way the keyboard layout of the build's
+ *   window types it (Shift and AltGr included, so `ch:@` on a Turkish Q layout is AltGr+Q),
+ *   `vk:<name>` one of `NAMED_KEYS`, `ctrl:<letter>`. **Before every token the foreground
+ *   window is checked to be the build's**, and the rest are dropped when it is not.
+ *
+ * Answers what was sent, what the keyboard focus was after, and `aborted` with the reason
+ * when it sent nothing or stopped.
+ */
+export function osInput(pid, { click, keys = [] }) {
+  for (const token of keys) {
+    const ok = /^ch:.$/su.test(token) || (token.startsWith('vk:') && token.slice(3) in NAMED_KEYS) || /^ctrl:[a-z]$/u.test(token);
+    if (!ok) throw new Error(`osInput: refusing the token ${token}`);
+  }
+  // A character goes in as its code, not as text: a command line is not trusted to carry
+  // `ş` or `İ` to PowerShell intact.
+  const quoted = keys
+    .map((token) => (token.startsWith('ch:') ? `('ch:' + [string][char]${token.codePointAt(3)})` : `'${token}'`))
+    .join(',');
+  const named = Object.entries(NAMED_KEYS)
+    .map(([name, vk]) => `${name} = ${vk}`)
+    .join('; ');
+  const script = `${INPUT_API}
+$box = @{ h = [System.IntPtr]::Zero }
+[N.I]::EnumWindows({ param($h, $l) $p = [uint32]0; [void][N.I]::GetWindowThreadProcessId($h, [ref]$p); if ($p -eq ${pid}) { $s = New-Object System.Text.StringBuilder 64; [void][N.I]::GetWindowText($h, $s, 64); if ($s.ToString() -eq 'Nazar' -and [N.I]::IsWindowVisible($h)) { $box.h = $h } }; $true }, [System.IntPtr]::Zero) | Out-Null
+$win = $box.h
+if ($win -eq [System.IntPtr]::Zero) { @{ aborted = 'no shown window of the build' } | ConvertTo-Json -Compress; exit 0 }
+$p0 = [uint32]0; $tid = [N.I]::GetWindowThreadProcessId($win, [ref]$p0)
+$hkl = [N.I]::GetKeyboardLayout($tid)
+function Mine { $fg = [N.I]::GetForegroundWindow(); return $fg -eq $win }
+$out = [ordered]@{ layout = ('{0:X}' -f $hkl.ToInt64()) }
+${
+  click
+    ? `
+[void][N.I]::SetWindowPos($win, [System.IntPtr](-1), 0, 0, 0, 0, 0x1 -bor 0x2 -bor 0x10)
+$r = New-Object N.I+RECT; [void][N.I]::GetClientRect($win, [ref]$r)
+if (${click.x} -lt 2 -or ${click.y} -lt 2 -or ${click.x} -gt ($r.R - 2) -or ${click.y} -gt ($r.B - 2)) { $out.aborted = 'outside the client area'; $out | ConvertTo-Json -Compress; exit 0 }
+$pt = New-Object N.I+POINT; $pt.X = ${click.x}; $pt.Y = ${click.y}; [void][N.I]::ClientToScreen($win, [ref]$pt)
+$under = [N.I]::WindowFromPoint($pt)
+if ([N.I]::GetAncestor($under, 2) -ne $win) { $out.aborted = 'another window covers that point'; $out | ConvertTo-Json -Compress -Depth 4; exit 0 }
+$vw = [N.I]::GetSystemMetrics(78); $vh = [N.I]::GetSystemMetrics(79); $vx = [N.I]::GetSystemMetrics(76); $vy = [N.I]::GetSystemMetrics(77)
+$out.clicked = [N.I]::ClickAt([int](($pt.X - $vx) * 65535 / ($vw - 1)), [int](($pt.Y - $vy) * 65535 / ($vh - 1)))
+$out.under = Describe $under
+Start-Sleep -Milliseconds 350
+`
+    : ''
+}
+$named = @{ ${named} }
+$extended = @(0x25, 0x26, 0x27, 0x28, 0x24, 0x23)
+function Press([int] $vk, [int] $mods) {
+  $altgr = ($mods -band 6) -eq 6
+  if ($mods -band 1) { [void][N.I]::Key(0x10, $hkl, $false, $false) }
+  if ($altgr) { [void][N.I]::Key(0xA2, $hkl, $false, $false); [void][N.I]::Key(0xA5, $hkl, $false, $true) }
+  elseif ($mods -band 2) { [void][N.I]::Key(0x11, $hkl, $false, $false) }
+  $ext = $extended -contains $vk
+  [void][N.I]::Key([uint16]$vk, $hkl, $false, $ext); [void][N.I]::Key([uint16]$vk, $hkl, $true, $ext)
+  if ($altgr) { [void][N.I]::Key(0xA5, $hkl, $true, $true); [void][N.I]::Key(0xA2, $hkl, $true, $false) }
+  elseif ($mods -band 2) { [void][N.I]::Key(0x11, $hkl, $true, $false) }
+  if ($mods -band 1) { [void][N.I]::Key(0x10, $hkl, $true, $false) }
+}
+$sent = @()
+foreach ($token in @(${quoted})) {
+  if (-not (Mine)) { $out.aborted = 'the foreground is not the build''s window'; break }
+  if ($token.StartsWith('ch:')) {
+    $scan = [N.I]::VkKeyScanEx($token[3], $hkl)
+    if ($scan -eq -1) { $out.aborted = "no key types $token on this layout"; break }
+    Press ($scan -band 0xff) (($scan -shr 8) -band 0xff)
+  } elseif ($token.StartsWith('vk:')) { Press $named[$token.Substring(3)] 0 }
+  else { Press ([int][char]::ToUpper($token[5])) 2 }
+  $sent += $token
+  Start-Sleep -Milliseconds 70
+}
+$out.sent = $sent
+$fg = [N.I]::GetForegroundWindow()
+$out.foregroundIsBuild = ($fg -eq $win)
+$out | ConvertTo-Json -Compress -Depth 4
 `;
   return JSON.parse(pwsh(script));
 }
