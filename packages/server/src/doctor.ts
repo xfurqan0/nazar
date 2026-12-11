@@ -320,6 +320,9 @@ interface FormatCheck {
   readonly detail: string;
 }
 
+/** A session id, which is a uuid: the name of a session's side-car directory. */
+const SESSION_DIR_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /** What one walk of the transcript store found. Counts and two sample paths. */
 interface StoreSurvey {
   readonly missing: boolean;
@@ -458,7 +461,10 @@ async function surveyStore(projectsDir: string): Promise<StoreSurvey> {
         }
         continue;
       }
-      if (!entry.isDirectory()) continue;
+      // A session's side-car directory is named after its session id. Anything else in a
+      // project directory — `connector-downloads/`, which Claude Code 2.1.345 creates — is
+      // not a session directory, and its `subagents/` is not looked for.
+      if (!entry.isDirectory() || !SESSION_DIR_NAME.test(entry.name)) continue;
 
       sessionDirs += 1;
       if (probes >= MAX_SUBAGENT_PROBES) continue;

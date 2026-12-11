@@ -132,6 +132,25 @@ test('a listing finds every session, newest write first, and opens no transcript
   assert.equal(page.sessions[1]?.agentCount, undefined, 'no subagents directory, no count');
 });
 
+test('a project directory that holds no transcript — a slug with a hex suffix — adds nothing and warns of nothing', async (t) => {
+  // Claude Code 2.1.345 creates `<slug>.<16 hex digits>` beside the project directories,
+  // holding only `connector-downloads/` and no transcript (docs/pinned-internal-formats.md).
+  const { root } = await store();
+  t.after(async () => rm(root, { recursive: true, force: true }));
+  const odd = path.join(root, 'C--work-vault.0123456789abcdef');
+  await mkdir(path.join(odd, 'connector-downloads'), { recursive: true });
+  await writeFile(path.join(odd, 'connector-downloads', 'download.bin'), 'not a transcript');
+
+  const scan = scanner(root);
+  const page = await scan.list();
+  assert.equal(page.total, 3, 'the same three sessions as without it');
+  assert.deepEqual(page.projects, ['C--proj-alpha', 'C--proj-beta'], 'and no project named after it');
+  assert.equal(page.warnings, 0, 'a readable directory with nothing in it is not a warning');
+  assert.equal(scan.stats.fileReads, 0, 'nothing inside it is opened');
+  assert.deepEqual([...(await scan.ids()).sessionIds].sort(), [...SESSIONS].sort());
+  assert.equal(await scan.open('connector-downloads'), undefined, 'its subdirectory is not a session');
+});
+
 test('opening one session parses that session and nothing else', async (t) => {
   const { root } = await store();
   t.after(async () => rm(root, { recursive: true, force: true }));

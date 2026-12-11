@@ -152,6 +152,12 @@ test('the real project directories on this machine have slug-shaped names', (t) 
   // Skipped in CI and on any machine that has never run Claude Code. The full
   // check (every directory reproduced from the cwd inside its own transcripts,
   // 68 of 68) belongs to the WP1 audit, not to a portable test.
+  //
+  // A slug may be followed by `.` and sixteen hex digits: Claude Code 2.1.345
+  // creates such a directory holding only `connector-downloads/` and no
+  // transcript, and every reader walks past it (docs/pinned-internal-formats.md;
+  // `history.test.ts` and the doctor's survey test pin that). Only names are
+  // listed here; nothing inside a directory is read.
   const projects = path.join(claudeConfigDir(), 'projects');
   if (!existsSync(projects)) {
     t.skip('no ~/.claude/projects on this machine');
@@ -162,6 +168,6 @@ test('the real project directories on this machine have slug-shaped names', (t) 
     .map((entry) => entry.name);
   assert.ok(names.length > 0);
   for (const name of names) {
-    assert.match(name, /^[A-Za-z0-9-]+$/, `${name} is not shaped like a slug`);
+    assert.match(name, /^[A-Za-z0-9-]+(?:\.[0-9a-f]{16})?$/, `${name} is not shaped like a slug`);
   }
 });

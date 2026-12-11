@@ -488,6 +488,12 @@ mod tests {
             "projects/C--other/aaaaaaaa-0000-0000-0000-000000000000.jsonl",
             "",
         );
+        // Claude Code 2.1.345's `<slug>.<16 hex>` directory, holding only
+        // `connector-downloads/`: walked past, found in, never.
+        scratch.write(
+            "projects/C--work-vault.0123456789abcdef/connector-downloads/download.bin",
+            "",
+        );
         scratch.write(
             "projects/C--work-nazar/{SESSION}.jsonl"
                 .replace("{SESSION}", SESSION)

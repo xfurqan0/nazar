@@ -164,6 +164,29 @@ test('doctor explains an empty canvas when Claude Code has never run', async () 
   }
 });
 
+test('a project directory with a hex suffix and only connector-downloads in it is counted as a directory and nothing more', async () => {
+  // Claude Code 2.1.345 creates `<slug>.<16 hex digits>` holding only `connector-downloads/`.
+  const { dir, cleanup } = await makeConfigDir({ sessions: true, store: true });
+  try {
+    const odd = path.join(dir, '.claude', 'projects', 'C--work-vault.0123456789abcdef');
+    await mkdir(path.join(odd, 'connector-downloads', 'subagents'), { recursive: true });
+    await writeFile(path.join(odd, 'connector-downloads', 'download.bin'), 'not a transcript', 'utf8');
+    const report = await runDoctor({
+      env: { CLAUDE_CONFIG_DIR: path.join(dir, '.claude') },
+      home: dir,
+      agents: agentsAnswering(2),
+      isAlive: () => true,
+    });
+    const text = report.lines.join('\n');
+    // Two project directories, still one transcript, and `connector-downloads/` is not a
+    // session directory — even with a `subagents/` planted inside it.
+    assert.match(text, /2 project directories, 1 transcript, 1 subagents directory across 1 session directory/);
+    assert.match(text, /0 warnings; the listing opens no file/);
+  } finally {
+    await cleanup();
+  }
+});
+
 test('doctor separates "no session running" from "stale session files"', async () => {
   const { dir, cleanup } = await makeConfigDir({ sessions: true });
   try {

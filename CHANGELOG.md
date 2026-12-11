@@ -32,6 +32,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`nazar doctor` counts only session folders as session folders.** Claude
+  Code 2.1.345 creates a folder beside the project folders — a project's name
+  followed by a dot and sixteen hex digits — holding only
+  `connector-downloads`, and the doctor counted that subfolder as a session
+  directory. A session directory is now one named after a session id. The
+  canvas and the history drawer were never affected: they list no session and
+  no project from such a folder.
 - **The desktop app's commands no longer trip the canvas's security policy.**
   Every call the canvas made to the desktop shell — whether the jump is
   offered, the start-with-the-system switch, recording mode, the remote hosts —
