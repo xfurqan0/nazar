@@ -306,30 +306,43 @@ body {
   pointer-events: none;
 }
 
-/* Show this pane: a brief mark, in the accent, where the jump landed. */
+/*
+ * Show this pane: where the jump landed, the frame glows in the accent and pulses twice —
+ * two 750 ms pulses, REVEAL_MS in view.ts — so the eye finds it among a dozen terminals.
+ * Drawn inside the pane, over the terminal, taking no space the layout counts and no click.
+ */
 .pane--revealed::before {
   position: absolute;
   inset: 0;
   z-index: 6;
-  border: 2px solid var(--accent);
+  border: 3px solid var(--accent);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, white),
+    inset 0 0 22px 6px color-mix(in srgb, var(--accent) 55%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
   content: '';
   pointer-events: none;
-  animation: pane-revealed 1.6s ease-out forwards;
+  animation: pane-revealed 750ms ease-in-out 2 forwards;
 }
 
 @keyframes pane-revealed {
-  from {
-    background: color-mix(in srgb, var(--accent) 22%, transparent);
+  0% {
+    opacity: 0;
   }
-  to {
-    background: transparent;
-    border-color: transparent;
+  30%,
+  60% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
   }
 }
 
+/* Less motion asked for: the same highlight, held still for as long, then gone. */
 @media (prefers-reduced-motion: reduce) {
   .pane--revealed::before {
     animation: none;
+    opacity: 1;
   }
 }
 

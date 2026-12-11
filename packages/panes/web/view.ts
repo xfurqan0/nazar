@@ -85,8 +85,12 @@ interface Closing {
 /** How long after a finished change the arrangement is proposed, so a burst is one write. */
 const PROPOSE_MS = 150;
 
-/** How long a pane shown by a jump stays marked. */
-const REVEAL_MS = 1600;
+/**
+ * How long a pane shown by a jump glows: two pulses of `pane-revealed` (`panes.css`),
+ * 750 ms each, or the static highlight that replaces them when the person asked for less
+ * motion.
+ */
+export const REVEAL_MS = 1500;
 
 /** The chrome the page draws, in CSS pixels. `panes.css` reads these as custom properties. */
 export const CHROME = {
@@ -176,6 +180,8 @@ export class GridPage {
   /** N-WP27: the last *show this pane* acted on, and how many have been. */
   private revealSerial = 0;
   private revealed = 0;
+  /** The timer that takes each glowing pane's mark off, so a second jump restarts it. */
+  private readonly revealTimers = new Map<string, number>();
   /** N-WP28: the canvas tabs this page has asked to bring back, by id. */
   private readonly asked = new Set<string>();
   /** N-WP28: restores in flight; the arrangement is not proposed while one is. */
@@ -451,10 +457,18 @@ export class GridPage {
     this.revealed += 1;
     this.activate(key);
     pane.root.classList.remove('pane--revealed');
-    // A reflow between the two, so a second jump to the same pane marks it again.
+    // A reflow between the two, so a second jump to the same pane marks it again — and
+    // the first jump's timer must not take the second one's mark off early.
     void pane.root.offsetWidth;
     pane.root.classList.add('pane--revealed');
-    window.setTimeout(() => pane.root.classList.remove('pane--revealed'), REVEAL_MS);
+    window.clearTimeout(this.revealTimers.get(key));
+    this.revealTimers.set(
+      key,
+      window.setTimeout(() => {
+        this.revealTimers.delete(key);
+        pane.root.classList.remove('pane--revealed');
+      }, REVEAL_MS),
+    );
     pane.terminal.focus();
   }
 
@@ -594,6 +608,8 @@ export class GridPage {
       const pane = this.panes.get(key);
       if (pane === undefined) continue;
       removed = true;
+      window.clearTimeout(this.revealTimers.get(key));
+      this.revealTimers.delete(key);
       pane.terminal.close({ tell });
       pane.root.remove();
       this.panes.delete(key);
