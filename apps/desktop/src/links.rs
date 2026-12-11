@@ -377,6 +377,54 @@ fn work(app: &AppHandle) {
     }
 }
 
+/// N-WP28: what closing `terminals` would end, from a snapshot taken now — the links the
+/// sessions the canvas sent give, and any agent process under a pane no card accounts for
+/// (`nazar_shell::link::would_end`). Blocking: call it off the window's thread.
+pub fn ending(app: &AppHandle, terminals: &[u32]) -> Vec<nazar_shell::link::PaneAgents> {
+    let sessions = app
+        .try_state::<Linker>()
+        .and_then(|linker| linker.inner.lock().ok().map(|inner| inner.sessions.clone()))
+        .unwrap_or_default();
+    let shells = app
+        .try_state::<Terminals>()
+        .map(|terminals| terminals.shells())
+        .unwrap_or_default();
+    if shells.is_empty() || terminals.is_empty() {
+        return Vec::new();
+    }
+    let started = Instant::now();
+    let table = process_snapshot();
+    let home = app.path().home_dir().ok();
+    let folder_of = |cwd: &str| {
+        let folder = tab_folder(cwd, home.as_deref(), &Path::is_dir);
+        if folder.fell_back { None } else { folder.path }
+    };
+    let links = if sessions.is_empty() {
+        Vec::new()
+    } else {
+        link(&sessions, &shells, &table, &process_created_ms, &folder_of)
+    };
+    let ends = nazar_shell::link::would_end(
+        terminals,
+        &links,
+        &sessions,
+        &shells,
+        &table,
+        &process_created_ms,
+    );
+    if cfg!(debug_assertions) {
+        // Counts and a duration only.
+        eprintln!(
+            "nazar-desktop: what ends: {} terminal(s) asked, {} with an agent, {} agent(s); {} µs",
+            terminals.len(),
+            ends.len(),
+            ends.iter().map(|pane| pane.agents.len()).sum::<usize>(),
+            started.elapsed().as_micros()
+        );
+    }
+    ends
+}
+
 /// One pass: the panes' shells, one snapshot, the link, and the page told when what it
 /// draws changed.
 fn recompute(app: &AppHandle) {

@@ -365,9 +365,10 @@ mod platform {
                 // A reload — F5 inside the pane, or a crash the webview recovered from —
                 // leaves every terminal it opened without a page: their channels belonged to
                 // the page that is gone. So the terminals go with it, rather than run on with
-                // nobody able to see, type into or close them. N-WP28 decides what a restart
-                // brings back; until then a terminal lives exactly as long as the page that
-                // opened it.
+                // nobody able to see, type into or close them. A terminal lives exactly as
+                // long as the page that opened it; what the next page brings back, when the
+                // grid is on screen, is the arrangement, as plain shells (N-WP28,
+                // `remember.rs`).
                 .on_page_load(|webview, payload| {
                     if payload.event() == PageLoadEvent::Started {
                         crate::panes::close_all(webview.app_handle());

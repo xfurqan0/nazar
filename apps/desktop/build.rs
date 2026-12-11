@@ -86,6 +86,12 @@ fn main() {
             // N-WP26: the page's tabs and view, and its own view control.
             "pane_context",
             "pane_set_view",
+            // N-WP28: a tab's arrangement brought back as slots (never folders), the
+            // arrangement the page proposes after a finished change, and the answer to the
+            // question a quit asks before it ends an agent.
+            "pane_restore",
+            "pane_arrange",
+            "pane_answer",
         ]),
     ))
     .expect("failed to build the Tauri context");

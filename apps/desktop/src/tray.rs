@@ -74,7 +74,8 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id.as_ref() {
             MENU_OPEN => crate::show_main_window(app),
             MENU_REFRESH => crate::reload_main_window(app),
-            MENU_QUIT => crate::shut_down(app),
+            // N-WP28: asks first when a terminal has an agent in it (`ending.rs`).
+            MENU_QUIT => crate::ending::request_quit(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {

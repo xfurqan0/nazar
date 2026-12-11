@@ -26,8 +26,9 @@
 //! missing instead of staying empty. `README.md` makes the same argument to the reader.
 //!
 //! **What it writes.** One file, `%APPDATA%\nazar\desktop.json`, holding the shell's own
-//! settings: the start-with-Windows switch, the loopback port the canvas is served on, and
-//! the switches the settings panel offers (`config.rs` lists them). The promise
+//! settings: the start-with-Windows switch, the loopback port the canvas is served on, the
+//! switches the settings panel offers (`config.rs` lists them), and since N-WP28 the
+//! terminals' arrangement per tab with each terminal's folder (`remember.rs`). The promise
 //! that Nazar writes nothing is about *your* machine's Claude Code data — no hooks, no
 //! settings edits, no copies of transcripts — and `test/no-writes.test.ts` still gates the
 //! whole of the shipped JavaScript. A desktop application that could not remember whether
@@ -43,6 +44,8 @@
 //! switches, also off on install, start `claude` or `codex` in every new terminal. Since
 //! N-WP27 a session's card and the pane it runs in are linked (`links.rs`): the pane wears
 //! the card's name and state, and the jump shows a linked pane instead of raising a window.
+//! Since N-WP28 the arrangement comes back after a restart as plain shells, and closing a
+//! pane or quitting asks first when it would end an agent (`remember.rs`, `ending.rs`).
 //! A debug
 //! build's `--panes` and `--panes-alone` turn the module on for one run without writing
 //! anything, for the acceptance scripts; a release build ignores both.
@@ -53,6 +56,9 @@
 
 mod boot;
 mod config;
+// N-WP28: what ends, and asking first. Off Windows no pane exists, so nothing ever asks.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod ending;
 mod i18n;
 mod icon;
 
@@ -72,6 +78,9 @@ mod jump;
 mod links;
 mod node;
 mod panes;
+// N-WP28: what is remembered. Off Windows the module is never on, so nothing is.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod remember;
 mod server;
 // N-WP26. Off Windows the module is never on, so its state is built and never driven.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -110,12 +119,18 @@ const PANES_FLAG: &str = "--panes";
 /// grid view. **Debug builds only**, like `--panes`, which it implies.
 const PANES_ALONE_FLAG: &str = "--panes-alone";
 
+/// N-WP28: sent to a running debug build by a second launch, it asks it to quit as the
+/// tray's Quit does — the question included. **Debug builds only**, for the acceptance,
+/// which sends no input to any window and so cannot open the tray's menu.
+const QUIT_FLAG: &str = "--quit";
+
 /// The lines `--help` adds in a debug build, where `--panes` exists.
 const HELP_DEBUG: &str = "
 Debug builds only:
   --panes          Turn the terminals module on for this run, beside the canvas, without
                    writing the setting. A release build has the switch in the settings.
   --panes-alone    The same, with the grid over the whole window (the grid view).
+  --quit           Ask the running copy to quit, as the tray's Quit does.
 ";
 
 const HELP: &str = "nazar-desktop - the Nazar canvas in a window and in the tray
@@ -190,7 +205,13 @@ fn main() {
     let application = tauri::Builder::default()
         // First, as the plugin requires. A second launch does not start a second server:
         // it shows the first one's window and leaves.
-        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            // N-WP28: a debug build's `--quit`, for the acceptance; a release build shows
+            // its window whatever the second launch said.
+            if cfg!(debug_assertions) && argv.iter().any(|argument| argument == QUIT_FLAG) {
+                ending::request_quit(app);
+                return;
+            }
             show_main_window(app);
         }))
         .plugin(tauri_plugin_autostart::init(
@@ -223,7 +244,10 @@ fn main() {
             panes::pane_ack,
             panes::pane_close,
             panes::pane_context,
-            panes::pane_set_view
+            panes::pane_set_view,
+            remember::pane_restore,
+            remember::pane_arrange,
+            ending::pane_answer
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -245,6 +269,9 @@ fn main() {
             // N-WP26s: the canvas server's port, which the canvas's webview and commands are
             // held to exactly. None until the server is up.
             app.manage(webviews::CanvasOrigin::default());
+            // N-WP28: what this page has brought back, and the quit question.
+            app.manage(remember::Memory::default());
+            app.manage(ending::Ending::default());
 
             // The window used to come from `tauri.conf.json` by itself; it is declared there
             // still, with `"create": false`, and built here so that its webviews can carry
@@ -287,6 +314,9 @@ fn main() {
             stop_server(app);
             // N-WP26s: the link worker stops before the terminals it reads go.
             links::shut_down(app);
+            // N-WP28: the arrangement as it was last proposed, should a write have failed.
+            // The terminals ending below change nothing in it.
+            remember::flush(app);
             // The terminals too, and for the same reason.
             panes::shut_down(app);
         }
@@ -595,11 +625,17 @@ pub fn show_main_window(app: &AppHandle) {
     let Some(window) = webviews::main_window(app) else {
         return;
     };
+    let hidden = !window.is_visible().unwrap_or(true);
     let _ = window.show();
     if window.is_minimized().unwrap_or(false) {
         let _ = window.unminimize();
     }
     let _ = window.set_focus();
+    // N-WP28: a grid that was in the tray is on screen now, which is when the panes page
+    // brings a tab's arrangement back; it hears it by asking again.
+    if hidden {
+        switches::notify(app);
+    }
 }
 
 /// Reload whatever the window is showing.
@@ -668,7 +704,9 @@ fn restart_server(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// Quit: the server first, then the process.
+/// Quit: the server first, then the process. N-WP28: the tray's Quit goes through
+/// `ending::request_quit` first, which asks before it ends an agent and comes here when
+/// nothing would end or the person said to.
 pub fn shut_down(app: &AppHandle) {
     stop_server(app);
     app.exit(0);

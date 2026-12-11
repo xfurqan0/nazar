@@ -68,8 +68,9 @@ use crate::webviews::PANES;
 pub use platform::{Terminals, process_created_ms, process_snapshot};
 
 /// The second lock: a command that arrived from any webview but the panes page is refused
-/// here even if a capability file was edited to let it through.
-fn from_panes(webview: &Webview) -> Result<(), String> {
+/// here even if a capability file was edited to let it through. N-WP28's three commands
+/// (`remember.rs`, `ending.rs`) ask it too.
+pub(crate) fn from_panes(webview: &Webview) -> Result<(), String> {
     if webview.label() == PANES {
         Ok(())
     } else {
@@ -106,6 +107,11 @@ pub struct Opened {
 /// opens nothing either. The folder is looked at and the shell spawned on a blocking thread,
 /// never on the threads every terminal's commands share. And whatever goes wrong, the page
 /// is told a fixed sentence: a spawn's own error can carry the folder.
+///
+/// **N-WP28: `slot`** is a terminal a restore handed this page (`remember.rs`): it opens in
+/// the folder the shell stored for it — at home, saying so, when that folder has gone — as a
+/// **plain shell whatever the agent switch says**, and nothing is typed into it. A slot is
+/// taken once, by the page it was handed to.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn pane_open(
@@ -113,6 +119,7 @@ pub async fn pane_open(
     webview: Webview,
     tab: Option<String>,
     cwd: Option<String>,
+    slot: Option<u32>,
     cols: u16,
     rows: u16,
     generation: u64,
@@ -125,21 +132,49 @@ pub async fn pane_open(
     if cwd.is_some() && !cfg!(debug_assertions) {
         return Err("a terminal opens in its tab's folder, which the shell decides".into());
     }
-    let agent = switches::agent_command(&app);
+    if cwd.is_some() && slot.is_some() {
+        return Err("a restored terminal opens where it was".into());
+    }
+    let restored = match slot {
+        Some(slot) => Some(crate::remember::take_slot(&app, generation, slot)?),
+        None => None,
+    };
+    // N-WP28: a restored terminal never starts an agent, whatever the switch says.
+    let agent = if restored.is_some() {
+        None
+    } else {
+        switches::agent_command(&app)
+    };
+    let tab = match &restored {
+        Some((tab, _)) => tab.clone(),
+        None => tab
+            .as_deref()
+            .map(str::trim)
+            .filter(|tab| !tab.is_empty())
+            .unwrap_or(switches::ALL_TAB)
+            .chars()
+            .take(nazar_shell::arrangement::MAX_TAB_ID)
+            .collect(),
+    };
+    if restored.is_none() {
+        crate::remember::opened_into(&app, generation, &tab);
+    }
     let handle = app.clone();
     let opened = tauri::async_runtime::spawn_blocking(move || {
-        let folder = match cwd {
-            Some(cwd) => working_directory(
+        let folder = match (restored, cwd) {
+            (Some((_, folder)), _) => folder,
+            (None, Some(cwd)) => working_directory(
                 &cwd,
                 handle.path().home_dir().ok().as_deref(),
                 &std::path::Path::is_dir,
             ),
-            None => switches::folder_for(&handle, tab.as_deref()),
+            (None, None) => switches::folder_for(&handle, Some(&tab)),
         };
         let terminals = handle.state::<Terminals>();
         terminals.open(
             &handle,
             generation,
+            &tab,
             &folder,
             agent.as_deref(),
             cols,
@@ -239,19 +274,81 @@ pub async fn pane_resize(
         .map_err(|error| error.to_string())?
 }
 
-/// Close a terminal: its shell and everything the shell started end.
+/// What `pane_close` answers (N-WP28).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Closing {
+    /// Whether the terminals were closed.
+    closed: bool,
+    /// When they were not: the question to ask first, naming every agent that would end.
+    ask: Option<crate::ending::Question>,
+}
+
+/// Close a terminal — `id` — or several at once — `ids`, a tab's worth: each shell and
+/// everything it started end.
+///
+/// **N-WP28: an agent is never ended without a question.** Unless `confirmed`, the shell
+/// first looks at what would end (`ending.rs`, from the process tree and the canvas's
+/// sessions); when that is anything, nothing is closed and the answer carries the question,
+/// naming every agent once. The page asks it, and closes again with `confirmed` only when
+/// the person says to. A pane with no agent closes at once, with no question — as it always
+/// did. An id that is not open is refused as before.
 #[tauri::command]
-pub async fn pane_close(app: AppHandle, webview: Webview, id: u32) -> Result<(), String> {
+pub async fn pane_close(
+    app: AppHandle,
+    webview: Webview,
+    id: Option<u32>,
+    ids: Option<Vec<u32>>,
+    confirmed: Option<bool>,
+) -> Result<Closing, String> {
     from_panes(&webview)?;
+    let mut asked: Vec<u32> = ids.unwrap_or_default();
+    if asked.len() > nazar_shell::panes::MAX_TERMINALS {
+        return Err(format!(
+            "{} terminals is more than are ever open",
+            asked.len()
+        ));
+    }
+    asked.extend(id);
+    asked.sort_unstable();
+    asked.dedup();
+    let Some(&first) = asked.first() else {
+        return Err("no terminal was named".into());
+    };
     // N-WP26s: ending a job and closing a pseudo-console can wait; not on the shared threads.
+    // N-WP28: neither can a process snapshot.
     let handle = app.clone();
-    let closed =
-        tauri::async_runtime::spawn_blocking(move || handle.state::<Terminals>().close(id))
-            .await
-            .map_err(|error| error.to_string())?;
+    let closing = tauri::async_runtime::spawn_blocking(move || {
+        let terminals = handle.state::<Terminals>();
+        let open: Vec<u32> = asked
+            .into_iter()
+            .filter(|id| terminals.is_open(*id))
+            .collect();
+        if open.is_empty() {
+            return Err(format!("no terminal {first}"));
+        }
+        if confirmed != Some(true) {
+            let ends = crate::links::ending(&handle, &open);
+            if !ends.is_empty() {
+                return Ok(Closing {
+                    closed: false,
+                    ask: Some(crate::ending::close_question(&ends, open.len())),
+                });
+            }
+        }
+        for id in open {
+            let _ = terminals.close(id);
+        }
+        Ok(Closing {
+            closed: true,
+            ask: None,
+        })
+    })
+    .await
+    .map_err(|error| error.to_string())?;
     // N-WP27: whatever ran in it is linked to nothing now.
     crate::links::poke(&app);
-    closed
+    closing
 }
 
 /// End every terminal: the panes page reloaded, or the shell is quitting.
@@ -285,12 +382,14 @@ fn exit_message(code: Option<u32>) -> InvokeResponseBody {
 
 #[cfg(windows)]
 mod platform {
+    use std::collections::BTreeMap;
     use std::io::Read;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::Instant;
 
+    use nazar_shell::arrangement::Recorded;
     use nazar_shell::link::{PaneShell, filetime_to_unix_ms};
     use nazar_shell::panes::{
         ACK_WINDOW, Credit, FRAME, InputQueue, Launch, OPEN_FAILED, Pacer, READ_BUFFER,
@@ -365,6 +464,9 @@ mod platform {
         /// it was opened in — which is what a session is linked to (`links.rs`). The
         /// creation time is what tells this shell from a later process given its pid.
         shell: Option<PaneShell>,
+        /// N-WP28: what the arrangement stores for it — the canvas tab it was opened for,
+        /// and the folder its shell was started in, as this shell resolved it then.
+        recorded: Recorded,
     }
 
     /// One terminal's back-pressure: the credit, and the reader waiting on it.
@@ -483,11 +585,37 @@ mod platform {
                 .unwrap_or(u64::MAX)
         }
 
+        /// N-WP28: every open terminal's tab and folder, as the shell recorded them, for the
+        /// arrangement the page proposes (`remember.rs`).
+        pub fn recorded(&self) -> BTreeMap<u32, Recorded> {
+            let Ok(table) = self.table.lock() else {
+                return BTreeMap::new();
+            };
+            table
+                .open()
+                .map(|(id, terminal)| (id, terminal.recorded.clone()))
+                .collect()
+        }
+
+        /// N-WP28: every open terminal's id, for what a quit would end.
+        pub fn ids(&self) -> Vec<u32> {
+            self.table
+                .lock()
+                .map(|table| table.open().map(|(id, _)| id).collect())
+                .unwrap_or_default()
+        }
+
+        /// Whether `id` is an open terminal.
+        pub fn is_open(&self, id: u32) -> bool {
+            self.table.lock().is_ok_and(|table| table.get(id).is_some())
+        }
+
         #[allow(clippy::too_many_arguments)]
         pub fn open(
             &self,
             app: &AppHandle,
             generation: u64,
+            tab: &str,
             folder: &WorkingDirectory,
             agent: Option<&str>,
             cols: u16,
@@ -501,7 +629,7 @@ mod platform {
                 .map_err(err)?
                 .reserve(generation)
                 .map_err(err)?;
-            match self.spawn(app, id, folder, agent, cols, rows, channel) {
+            match self.spawn(app, id, tab, folder, agent, cols, rows, channel) {
                 Ok((terminal, fell_back)) => {
                     if let Some(pause) = open_delay() {
                         eprintln!(
@@ -543,6 +671,7 @@ mod platform {
             &self,
             app: &AppHandle,
             id: u32,
+            tab: &str,
             folder: &WorkingDirectory,
             agent: Option<&str>,
             cols: u16,
@@ -645,6 +774,10 @@ mod platform {
                 }),
                 _ => None,
             };
+            let recorded = Recorded {
+                tab: tab.to_owned(),
+                folder: at.path.as_deref().and_then(Path::to_str).map(str::to_owned),
+            };
             let terminal = Arc::new(Terminal {
                 master: Mutex::new(Some(pair.master)),
                 input,
@@ -653,6 +786,7 @@ mod platform {
                 flow: Arc::clone(&flow),
                 id,
                 shell,
+                recorded,
             });
 
             let exit = Arc::new(Mutex::new(None::<u32>));
@@ -1105,6 +1239,9 @@ mod platform {
 
 #[cfg(not(windows))]
 mod platform {
+    use std::collections::BTreeMap;
+
+    use nazar_shell::arrangement::Recorded;
     use nazar_shell::link::PaneShell;
     use nazar_shell::panes::WorkingDirectory;
     use nazar_shell::proc::ProcessTable;
@@ -1141,11 +1278,24 @@ mod platform {
             0
         }
 
+        pub fn recorded(&self) -> BTreeMap<u32, Recorded> {
+            BTreeMap::new()
+        }
+
+        pub fn ids(&self) -> Vec<u32> {
+            Vec::new()
+        }
+
+        pub fn is_open(&self, _id: u32) -> bool {
+            false
+        }
+
         #[allow(clippy::too_many_arguments)]
         pub fn open(
             &self,
             _app: &AppHandle,
             _generation: u64,
+            _tab: &str,
             _folder: &WorkingDirectory,
             _agent: Option<&str>,
             _cols: u16,
@@ -1190,8 +1340,10 @@ mod tests {
     /// The eight commands, as `build.rs` declares them, `main.rs` registers them and
     /// `capabilities/panes.json` grants them. N-WP25 added the bytes path for xterm.js's
     /// mouse reports and the acknowledgement the reader's credit waits on; N-WP26 the page's
-    /// context — its tabs and the view — and its own view control.
-    const COMMANDS: [&str; 8] = [
+    /// context — its tabs and the view — and its own view control; N-WP28 what is brought back
+    /// (`remember.rs`), the arrangement the page proposes, and the answer to a quit's question
+    /// (`ending.rs`).
+    const COMMANDS: [&str; 11] = [
         "pane_open",
         "pane_write",
         "pane_resize",
@@ -1200,6 +1352,9 @@ mod tests {
         "pane_ack",
         "pane_context",
         "pane_set_view",
+        "pane_restore",
+        "pane_arrange",
+        "pane_answer",
     ];
 
     /// Every TypeScript file of the grid page, as one text.
@@ -1436,7 +1591,7 @@ mod tests {
                 "build.rs does not declare {command}"
             );
             assert!(
-                main.contains(&format!("panes::{command}")),
+                main.contains(&format!("::{command},")) || main.contains(&format!("::{command}\n")),
                 "main.rs does not register {command}"
             );
             assert!(

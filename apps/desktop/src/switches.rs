@@ -13,8 +13,9 @@
 //! `panes.enabled` is on in `desktop.json` — off on install. Turning it on creates the
 //! webview there and then; turning it off while a terminal is open is **refused**, and the
 //! canvas says why, because ending somebody's work is not what a settings switch does
-//! (naming what would end is N-WP28's). With it off nothing of the module exists: no
-//! webview, no page, and the canvas fills the window as it did before N-WP24.
+//! (closing them, and quitting, name what would end since N-WP28, `ending.rs`). Turning it
+//! off keeps the remembered arrangement (`remember.rs`). With it off nothing of the module
+//! exists: no webview, no page, and the canvas fills the window as it did before N-WP24.
 //!
 //! **The two agent switches** are one value, `panes.agent`: `none`, `claude` or `codex`.
 //! A terminal opened while it names an agent starts the shell with the agent as its first
@@ -552,7 +553,40 @@ pub fn set_tabs(
         let _ = app.emit_to(EventTarget::webview(PANES), CHANGED_EVENT, ());
         look_at_folders(&app);
     }
+    // N-WP28: the canvas has said which tabs it has; an arrangement for one it does not have
+    // is forgotten. Every time it says so, including the first, and never before.
+    let live = switches
+        .tabs
+        .lock()
+        .map(|tabs| tabs.list.iter().map(|tab| tab.id.clone()).collect())
+        .unwrap_or_default();
+    crate::remember::canvas_tabs(&app, live);
     Ok(())
+}
+
+/// N-WP28: whether the canvas has a tab of this id now. Before it has said anything, only All.
+#[must_use]
+pub fn has_tab(app: &AppHandle, id: &str) -> bool {
+    app.try_state::<Switches>().is_some_and(|switches| {
+        switches
+            .tabs
+            .lock()
+            .is_ok_and(|tabs| tabs.list.iter().any(|tab| tab.id == id))
+    })
+}
+
+/// N-WP28: whether the grid is on screen — the module on, a view that shows it, and the
+/// window shown. A start in the tray, the canvas view and a window hidden to the tray are not.
+#[must_use]
+pub fn grid_shown(app: &AppHandle) -> bool {
+    let shows_grid = app
+        .try_state::<Switches>()
+        .and_then(|switches| switches.runtime().shown())
+        .is_some_and(|view| view != PaneView::Canvas);
+    shows_grid
+        && crate::webviews::main_window(app)
+            .and_then(|window| window.is_visible().ok())
+            .unwrap_or(false)
 }
 
 /// N-WP26s: look at every project tab's folder on a thread of its own, and tell the panes
@@ -655,6 +689,29 @@ pub struct PaneContext {
     /// module going off and on — starts a new one, and a request naming an older one opens
     /// nothing.
     generation: u64,
+    /// N-WP28: whether the grid is on screen now ([`grid_shown`]); the page brings a tab's
+    /// arrangement back only then.
+    shown: bool,
+    /// N-WP28: the quit question out, if one is.
+    ask: Option<crate::ending::Question>,
+    /// N-WP28: the words of the one control the page gained, in the machine's language.
+    strings: PageStrings,
+}
+
+/// The page's own words that come from the locale files (N-WP28).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageStrings {
+    close_all: String,
+    close_all_title: String,
+}
+
+fn page_strings() -> PageStrings {
+    let strings = crate::i18n::shell_catalog();
+    PageStrings {
+        close_all: strings.text("panes.closeAll"),
+        close_all_title: strings.text("panes.closeAllTitle"),
+    }
 }
 
 fn home(app: &AppHandle) -> Option<std::path::PathBuf> {
@@ -683,6 +740,9 @@ pub fn context(app: &AppHandle) -> PaneContext {
         links,
         reveal,
         generation,
+        shown: grid_shown(app),
+        ask: crate::ending::for_page(app),
+        strings: page_strings(),
         view: switches.runtime().view.as_str(),
         agent: settings(app).agent.as_str(),
         debug: cfg!(debug_assertions),

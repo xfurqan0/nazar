@@ -87,6 +87,14 @@ pub fn catalog(locale: &str) -> Catalog {
     }
 }
 
+/// The catalogue the shell draws its own words from — the tray's, and since N-WP28 the
+/// questions and the one button the panes page is given — in the machine's language, read
+/// once.
+pub fn shell_catalog() -> &'static Catalog {
+    static CATALOG: std::sync::OnceLock<Catalog> = std::sync::OnceLock::new();
+    CATALOG.get_or_init(|| catalog(&resolve(system_language().as_deref())))
+}
+
 /// The language the shell paints itself in: the machine's, then English.
 ///
 /// A tag no catalogue answers for falls through rather than being selected, so a machine

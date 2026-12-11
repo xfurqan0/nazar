@@ -25,6 +25,7 @@
 
 use std::path::PathBuf;
 
+use nazar_shell::arrangement::{Stored, read_stored};
 use nazar_shell::views::{Agent, PaneView};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -35,8 +36,8 @@ pub const SCHEMA_VERSION: u32 = 1;
 /// Environment variable that moves the settings directory somewhere else.
 pub const NAZAR_HOME_VAR: &str = "NAZAR_HOME";
 
-/// The whole document.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// The whole document. `PartialEq` and not `Eq`: the arrangement's ratios are numbers.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Config {
     /// Settings version, so a future shape change can be recognised rather than guessed.
@@ -142,6 +143,31 @@ pub struct Config {
         skip_serializing_if = "PanesSettings::is_default"
     )]
     pub panes: PanesSettings,
+
+    /// N-WP28: the terminals' arrangement per canvas tab — the split tree, its ratios,
+    /// whether a hand set a size, and each terminal's folder as the shell resolved it when it
+    /// opened it. Never what a terminal showed, typed or ran.
+    ///
+    /// ```json
+    /// "panesArrangement": { "v": 1, "tabs": { "t1": { "manual": true,
+    ///   "tree": { "kind": "split", "dir": "row", "ratios": [0.4, 0.6], "children": [
+    ///     { "kind": "leaf", "folder": "C:\\…\\proj a" }, { "kind": "leaf", "folder": "…" } ] } } } }
+    /// ```
+    ///
+    /// **Beside `panes`, not inside it.** The three switches are written by the canvas's
+    /// settings and put back when a window change fails (`switches::save_then_apply`); the
+    /// arrangement is written by the panes page's gestures. Two keys means neither write can
+    /// carry a stale copy of the other. Absent when there is nothing to keep, and read the way
+    /// every other key here is: as untrusted input, bounded, a malformed or oversized value
+    /// dropped and nothing else lost (`nazar_shell::arrangement::read_stored`). A build that
+    /// predates N-WP28 keeps it as a key it does not know.
+    #[serde(
+        default,
+        deserialize_with = "lenient_arrangement",
+        serialize_with = "write_arrangement",
+        skip_serializing_if = "Stored::is_empty"
+    )]
+    pub panes_arrangement: Stored,
 
     /// Everything this build did not recognise, kept so it survives a round trip.
     #[serde(flatten)]
@@ -275,6 +301,28 @@ where
     })
 }
 
+/// N-WP28: read the arrangement without letting it take the rest of the document with it.
+/// Whatever is there is walked as untrusted input (`crate::remember::raw_arrangement`) and
+/// judged by `nazar_shell::arrangement::read_stored`: anything it does not keep is dropped,
+/// and the next write leaves it out of the file.
+fn lenient_arrangement<'de, D>(deserializer: D) -> Result<Stored, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<Value>::deserialize(deserializer)?;
+    Ok(raw
+        .as_ref()
+        .map(|value| read_stored(&crate::remember::raw_arrangement(value)))
+        .unwrap_or_default())
+}
+
+fn write_arrangement<S: serde::Serializer>(
+    stored: &Stored,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    crate::remember::arrangement_value(stored).serialize(serializer)
+}
+
 impl Default for Config {
     fn default() -> Self {
         Config {
@@ -284,6 +332,7 @@ impl Default for Config {
             task_text: default_task_text(),
             remotes: Vec::new(),
             panes: PanesSettings::default(),
+            panes_arrangement: Stored::new(),
             extra: Map::new(),
         }
     }
@@ -427,6 +476,20 @@ impl Config {
             self.panes = before;
             return Err(error);
         }
+        Ok(true)
+    }
+
+    /// N-WP28: change the remembered arrangement and write it. `change` answers whether it
+    /// changed anything; nothing changed writes nothing. A write that fails keeps the change
+    /// in memory — a later write, or the one at quit, takes it to disk — and says so.
+    pub fn change_arrangement(
+        &mut self,
+        change: impl FnOnce(&mut Stored) -> bool,
+    ) -> Result<bool, String> {
+        if !change(&mut self.panes_arrangement) {
+            return Ok(false);
+        }
+        self.save()?;
         Ok(true)
     }
 
@@ -918,6 +981,121 @@ mod tests {
                 .set_panes(PanesSettings::default())
                 .expect("no write needed")
         );
+    }
+
+    /* ---- N-WP28: the arrangement ------------------------------------ */
+
+    fn folder(name: &str) -> String {
+        if cfg!(windows) {
+            format!(r"C:\Users\someone\{name}")
+        } else {
+            format!("/home/someone/{name}")
+        }
+    }
+
+    fn arranged() -> Config {
+        let text = serde_json::json!({
+            "schemaVersion": 1,
+            "autostart": true,
+            "panes": { "enabled": true, "agent": "claude", "view": "grid" },
+            "panesArrangement": { "v": 1, "tabs": {
+                "t1": { "manual": true, "tree": { "kind": "split", "dir": "row", "ratios": [0.3, 0.7],
+                    "children": [ { "kind": "leaf", "folder": folder("proj ü x") },
+                                  { "kind": "leaf", "folder": folder("other") } ] } },
+                "all": { "manual": false, "tree": { "kind": "leaf", "folder": folder("home") } }
+            } }
+        });
+        serde_json::from_value(text).expect("read")
+    }
+
+    #[test]
+    fn the_arrangement_survives_a_round_trip_beside_the_switches() {
+        let scratch = Scratch::new("arrangement-round-trip");
+        let config = arranged();
+        assert_eq!(config.panes_arrangement.len(), 2);
+        assert!(config.panes_arrangement["t1"].manual);
+        config.write(&scratch.file()).expect("written");
+        let text = std::fs::read_to_string(scratch.file()).expect("re-read");
+        let value: Value = serde_json::from_str(&text).expect("json");
+        assert!(
+            value["panesArrangement"]["tabs"]["t1"].is_object(),
+            "{text}"
+        );
+        assert!(
+            value["panes"].get("arrangement").is_none() && value["panes"]["agent"] == "claude",
+            "a key of its own, and the switches untouched: {text}"
+        );
+        assert_eq!(Config::read(&scratch.file()).expect("read back"), config);
+    }
+
+    #[test]
+    fn no_arrangement_writes_no_key() {
+        let json = serde_json::to_string(&Config::default()).expect("serialised");
+        assert!(!json.contains("panesArrangement"), "{json}");
+        let read: Config =
+            serde_json::from_str(r#"{"schemaVersion":1,"autostart":true}"#).expect("read");
+        assert!(read.panes_arrangement.is_empty());
+    }
+
+    #[test]
+    fn a_malformed_or_oversized_arrangement_is_dropped_and_nothing_else_is() {
+        let scratch = Scratch::new("arrangement-bad");
+        let many: Map<String, Value> = (0..40)
+            .map(|n| {
+                (
+                    format!("t{n}"),
+                    serde_json::json!({ "tree": { "kind": "leaf", "folder": folder("x") } }),
+                )
+            })
+            .collect();
+        // More nodes than any arrangement this shell writes: not walked, dropped whole.
+        let wide = serde_json::json!({ "kind": "split", "dir": "row", "children":
+            (0..5000).map(|n| serde_json::json!({ "kind": "leaf", "folder": folder(&format!("f{n}")) })).collect::<Vec<_>>() });
+        for arrangement in [
+            serde_json::json!("everything"),
+            serde_json::json!(null),
+            serde_json::json!([1, 2, 3]),
+            serde_json::json!({ "tabs": "t1" }),
+            serde_json::json!({ "tabs": { "t1": { "tree": { "kind": "leaf", "folder": "relative" } } } }),
+            serde_json::json!({ "tabs": Value::Object(many.clone()) }),
+            serde_json::json!({ "tabs": { "t1": { "tree": wide.clone() } } }),
+        ] {
+            let body = serde_json::json!({
+                "autostart": true,
+                "panes": { "enabled": true },
+                "panesArrangement": arrangement,
+            });
+            std::fs::write(scratch.file(), body.to_string()).expect("seeded");
+            let read = Config::read(&scratch.file()).expect("the document still parses");
+            assert!(read.panes_arrangement.is_empty());
+            assert!(read.autostart && read.panes.enabled, "the rest survives it");
+            read.write(&scratch.file()).expect("written");
+            let text = std::fs::read_to_string(scratch.file()).expect("re-read");
+            assert!(
+                !text.contains("panesArrangement"),
+                "dropped from the file too"
+            );
+        }
+    }
+
+    #[test]
+    fn a_build_that_predates_the_arrangement_keeps_it() {
+        // What a build before N-WP28 is: this document without the field, every key it does
+        // not know kept in `extra` and written back. Its whole reader is `Config`'s `extra`,
+        // so it is modelled by a map that knows only the older keys.
+        #[derive(Serialize, Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Older {
+            #[serde(default)]
+            autostart: bool,
+            #[serde(flatten)]
+            extra: Map<String, Value>,
+        }
+        let written = serde_json::to_string(&arranged()).expect("serialised");
+        let older: Older = serde_json::from_str(&written).expect("an older build reads it");
+        let rewritten = serde_json::to_string(&older).expect("and writes it back");
+        let again: Config = serde_json::from_str(&rewritten).expect("this build reads that");
+        assert_eq!(again.panes_arrangement, arranged().panes_arrangement);
     }
 
     /// The collision this module exists to avoid, asserted rather than described.
