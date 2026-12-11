@@ -244,23 +244,26 @@ async function stage() {
 }
 
 /**
- * xterm.js for the panes page (N-WP24), copied out of `node_modules` into the shell's own
- * assets.
+ * The panes page's scripts (N-WP24, N-WP25): xterm.js and its WebGL addon copied out of
+ * `node_modules`, and the grid page itself bundled from `packages/panes/web/`, all into the
+ * shell's own assets.
  *
  * **Copied, not committed**, for the reason `resources/server` is staged rather than
  * committed: it is a build product of something the repository already pins —
- * `@xterm/xterm` and `@xterm/addon-fit` are exact-version **dev** dependencies in the root
- * manifest, locked in `package-lock.json` — and a half-megabyte minified file in the tree
- * would be a second copy of a version nobody would remember to bump. `apps/desktop/shell/
- * vendor/` is gitignored, `build.rs` refuses to compile without it, and every CI job that
- * builds the shell runs this script first.
+ * `@xterm/xterm` and `@xterm/addon-webgl` are exact-version **dev** dependencies in the
+ * root manifest, locked in `package-lock.json`, and so is `esbuild` — and a half-megabyte
+ * minified file in the tree would be a second copy of a version nobody would remember to
+ * bump. `apps/desktop/shell/vendor/` is gitignored, `build.rs` refuses to compile without
+ * every file below, and every CI job that builds the shell runs this script first.
  *
  * **Never in the npm package.** Dev dependencies are not installed by anyone who installs
  * `@xfurqan0/nazar`, the package's `files` list names `bin`, `dist` and the changelog and
- * nothing under `apps/`, and `test/packaging.test.ts` fails if a shipped source names
- * xterm. Plain copies rather than a bundle: the UMD builds set `globalThis.Terminal` and
- * `globalThis.FitAddon`, and the page loads them as classic scripts, so there is nothing
- * to bundle. The licences go with them, because the files are shipped inside the binary.
+ * nothing under `apps/` or `packages/panes/`, and `test/packaging.test.ts` fails if a
+ * shipped source names xterm or the panes module. xterm.js and the addon are plain copies:
+ * their UMD builds set `globalThis.Terminal` and `globalThis.WebglAddon`, and the page
+ * loads them as classic scripts. The grid page is TypeScript and is bundled, one IIFE with
+ * no import left in it, which the page's `script-src 'self'` loads as it loads the rest.
+ * The licences go with the copies, because the files are shipped inside the binary.
  */
 async function vendorPanes() {
   const vendor = path.join(crate, 'shell', 'vendor');
@@ -268,8 +271,8 @@ async function vendorPanes() {
     ['@xterm/xterm/lib/xterm.js', 'xterm.js'],
     ['@xterm/xterm/css/xterm.css', 'xterm.css'],
     ['@xterm/xterm/LICENSE', 'xterm.LICENSE.txt'],
-    ['@xterm/addon-fit/lib/addon-fit.js', 'addon-fit.js'],
-    ['@xterm/addon-fit/LICENSE', 'addon-fit.LICENSE.txt'],
+    ['@xterm/addon-webgl/lib/addon-webgl.js', 'addon-webgl.js'],
+    ['@xterm/addon-webgl/LICENSE', 'addon-webgl.LICENSE.txt'],
   ];
   await rm(vendor, { recursive: true, force: true });
   await mkdir(vendor, { recursive: true });
@@ -281,14 +284,31 @@ async function vendorPanes() {
     await cp(source, path.join(vendor, to));
   }
   const versions = [];
-  for (const name of ['@xterm/xterm', '@xterm/addon-fit']) {
+  for (const name of ['@xterm/xterm', '@xterm/addon-webgl']) {
     const own = JSON.parse(
       await readFile(path.join(root, 'node_modules', ...name.split('/'), 'package.json'), 'utf8'),
     );
     versions.push(`${name} ${own.version}`);
   }
+
+  // Imported here rather than at the top, so `--icons` runs on a checkout without
+  // `node_modules`.
+  const esbuild = await import('esbuild');
+  const bundle = path.join(vendor, 'panes.js');
+  await esbuild.build({
+    entryPoints: [path.join(root, 'packages', 'panes', 'web', 'main.ts')],
+    outfile: bundle,
+    bundle: true,
+    format: 'iife',
+    platform: 'browser',
+    target: 'es2022',
+    minify: false,
+    legalComments: 'none',
+    logLevel: 'warning',
+  });
+  const size = (await bytes(bundle)) / 1024;
   process.stdout.write(
-    `desktop: copied ${versions.join(' and ')} into ${path.relative(root, vendor)}\n`,
+    `desktop: copied ${versions.join(' and ')} and bundled the grid page (panes.js ${size.toFixed(1)} KB) into ${path.relative(root, vendor)}\n`,
   );
 }
 

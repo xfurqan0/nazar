@@ -18,16 +18,24 @@
 //! `shell/vendor/`, which `node scripts/build-desktop.mjs --stage` copies out of
 //! `node_modules` and which is not in the repository — the same arrangement as
 //! `resources/server`, and checked here for the same reason: a build without it compiles,
-//! starts, and shows an empty pane, which is a failure with no error in it.
+//! starts, and shows an empty pane, which is a failure with no error in it. Since N-WP25
+//! the same step copies the WebGL addon and bundles the grid page itself
+//! (`packages/panes/web/` into `vendor/panes.js`), and all of them are checked.
 
 fn main() {
-    for file in ["xterm.js", "xterm.css", "addon-fit.js"] {
+    for file in [
+        "xterm.js",
+        "xterm.css",
+        "addon-webgl.js",
+        // N-WP25: the grid page, bundled from packages/panes/web/.
+        "panes.js",
+    ] {
         let path = std::path::Path::new("shell").join("vendor").join(file);
         println!("cargo:rerun-if-changed={}", path.display());
         assert!(
             path.is_file(),
             "{} is missing: run `node scripts/build-desktop.mjs --stage` first (it copies \
-             xterm.js out of node_modules for the panes page)",
+             xterm.js out of node_modules and bundles the grid page for the panes page)",
             path.display()
         );
     }
@@ -58,6 +66,10 @@ fn main() {
             "pane_write",
             "pane_resize",
             "pane_close",
+            // N-WP25: bytes as they are (xterm.js's mouse reports), and the acknowledgement
+            // of parsed output that a terminal's reader waits on.
+            "pane_write_bytes",
+            "pane_ack",
         ]),
     ))
     .expect("failed to build the Tauri context");

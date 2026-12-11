@@ -154,8 +154,10 @@ jobs:
       # path exists while the crate *compiles* — so the package has to be built and staged
       # before clippy or cargo test can expand `generate_context!`, not merely before the
       # bundler runs. N-WP24: the same step copies xterm.js out of `node_modules` into
-      # `apps/desktop/shell/vendor/` for the panes page, and `build.rs` refuses to compile
-      # without it — so every job that builds the shell gets it from this one step.
+      # `apps/desktop/shell/vendor/` for the panes page — since N-WP25 its WebGL addon too,
+      # and the grid page itself, bundled from `packages/panes/web/` — and `build.rs`
+      # refuses to compile without them, so every job that builds the shell gets them from
+      # this one step.
       - name: Build and stage the package
         run: node scripts/build-desktop.mjs --stage
 

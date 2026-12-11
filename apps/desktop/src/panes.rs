@@ -3,12 +3,26 @@
 //!
 //! ```text
 //!   panes page ── pane_open {cwd, cols, rows, channel} ──▶ id
-//!              ── pane_write {id, data} / pane_resize {id, cols, rows} / pane_close {id}
+//!              ── pane_write {id, data} / pane_write_bytes {id, data: [u8]}
+//!              ── pane_resize {id, cols, rows} / pane_close {id}
+//!              ── pane_ack {id, bytes}                       (N-WP25: parsed by xterm.js)
 //!
 //!   ConPTY ──read 64 KiB──▶ reader thread ──▶ buffer ──▶ sender thread ──Raw──▶ Channel
-//!                                               (at most one send per FRAME while busy)
+//!            ▲ waits while ACK_WINDOW is unacknowledged   (at most one send per FRAME while busy)
 //!   shell ──exit──▶ waiter thread ──▶ ClosePseudoConsole ──▶ EOF ──▶ {"exit": code} ──▶ Channel
 //! ```
+//!
+//! **Back-pressure (N-WP25).** The page acknowledges every byte once xterm.js has parsed it,
+//! and a terminal's reader stops reading while `nazar_shell::panes::ACK_WINDOW` or more is
+//! unacknowledged. ConPTY's pipe then fills and the program writing to it blocks, which is what a real
+//! terminal does to a program that writes faster than it can be drawn. Without it, twelve
+//! terminals flooding at once left the screen more than a second behind the shells, and
+//! falling further, and a quiet terminal's echo queued behind them (`docs/PROJECT.md` §8).
+//!
+//! **Bytes from the page (N-WP25).** `pane_write` takes a string, which is what keys, pastes
+//! and a terminal's answers are. xterm.js's mouse reports in the X10 encoding are bytes,
+//! one of them above 0x7f for any column past 95, and a string would send that byte as its
+//! two-byte UTF-8 encoding; `pane_write_bytes` takes them as they are.
 //!
 //! Everything this file *decides* — ids, the folder, the shell, the pacing, the size — is
 //! in `nazar_shell::panes`, where it is tested on three operating systems. What is here is
@@ -81,6 +95,31 @@ pub async fn pane_write(
     terminals.write(id, data.as_bytes())
 }
 
+/// Type bytes into a terminal as they are: xterm.js's `onBinary`, the mouse reports.
+#[tauri::command]
+pub async fn pane_write_bytes(
+    webview: Webview,
+    terminals: State<'_, Terminals>,
+    id: u32,
+    data: Vec<u8>,
+) -> Result<(), String> {
+    from_panes(&webview)?;
+    terminals.write(id, &data)
+}
+
+/// The page has parsed `bytes` more of a terminal's output; its reader may read that much
+/// more.
+#[tauri::command]
+pub async fn pane_ack(
+    webview: Webview,
+    terminals: State<'_, Terminals>,
+    id: u32,
+    bytes: u64,
+) -> Result<(), String> {
+    from_panes(&webview)?;
+    terminals.ack(id, bytes)
+}
+
 /// Give a terminal a new size. The page sends it once a resize has settled.
 #[tauri::command]
 pub async fn pane_resize(
@@ -137,11 +176,13 @@ fn exit_message(code: Option<u32>) -> InvokeResponseBody {
 mod platform {
     use std::io::{Read, Write};
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::Instant;
 
     use nazar_shell::panes::{
-        FRAME, Pacer, READ_BUFFER, TerminalTable, pty_size, windows_shell, working_directory,
+        ACK_WINDOW, Credit, FRAME, Pacer, READ_BUFFER, TerminalTable, pty_size, windows_shell,
+        working_directory,
     };
     use nazar_shell::proc::{ProcessRow, ProcessTable, descendants};
     use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -190,11 +231,92 @@ mod platform {
         /// This terminal's own job, nested inside [`Terminals::job`]: what closing one
         /// pane terminates, without touching the others.
         tree: Job,
+        /// The reader's credit (N-WP25): what it has read that the page has not parsed.
+        flow: Arc<Flow>,
+        id: u32,
+    }
+
+    /// One terminal's back-pressure: the credit, and the reader waiting on it.
+    struct Flow {
+        credit: Mutex<Credit>,
+        ready: Condvar,
+        /// Everything the reader read, and how long it waited for the page in all, in µs —
+        /// what a debug build prints when the terminal closes.
+        read: AtomicU64,
+        waited_us: AtomicU64,
+    }
+
+    impl Flow {
+        fn new() -> Arc<Flow> {
+            Arc::new(Flow {
+                credit: Mutex::new(Credit::new(ACK_WINDOW)),
+                ready: Condvar::new(),
+                read: AtomicU64::new(0),
+                waited_us: AtomicU64::new(0),
+            })
+        }
+
+        /// Block until the window has room, or the terminal is closing.
+        fn wait_for_room(&self) {
+            let Ok(mut credit) = self.credit.lock() else {
+                return;
+            };
+            if credit.may_read() {
+                return;
+            }
+            let started = Instant::now();
+            while !credit.may_read() {
+                credit = match self.ready.wait(credit) {
+                    Ok(credit) => credit,
+                    Err(_) => return,
+                };
+            }
+            let waited = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+            self.waited_us.fetch_add(waited, Ordering::Relaxed);
+        }
+
+        fn read(&self, bytes: usize) {
+            self.read
+                .fetch_add(u64::try_from(bytes).unwrap_or(u64::MAX), Ordering::Relaxed);
+            if let Ok(mut credit) = self.credit.lock() {
+                credit.read(bytes);
+            }
+        }
+
+        fn ack(&self, bytes: u64) {
+            if let Ok(mut credit) = self.credit.lock() {
+                credit.ack(bytes);
+            }
+            self.ready.notify_all();
+        }
+
+        fn close(&self) {
+            if let Ok(mut credit) = self.credit.lock() {
+                credit.close();
+            }
+            self.ready.notify_all();
+        }
+
+        fn high_water(&self) -> u64 {
+            self.credit.lock().map(|c| c.high_water()).unwrap_or(0)
+        }
     }
 
     impl Terminal {
         /// End the shell and everything it started, then the pseudo-console.
         fn end(&self) {
+            // A reader waiting for the page is let go first, so it runs on to the
+            // end-of-file that closing the pseudo-console gives it and exits.
+            self.flow.close();
+            if cfg!(debug_assertions) {
+                eprintln!(
+                    "nazar-desktop: terminal {} closed: {} bytes read, at most {} unacknowledged, the reader waited {} ms for the page",
+                    self.id,
+                    self.flow.read.load(Ordering::Relaxed),
+                    self.flow.high_water(),
+                    self.flow.waited_us.load(Ordering::Relaxed) / 1000
+                );
+            }
             self.tree.terminate();
             if let Ok(mut killer) = self.killer.lock() {
                 let _ = killer.kill();
@@ -292,15 +414,18 @@ mod platform {
             let reader = pair.master.try_clone_reader().map_err(err)?;
             let writer = pair.master.take_writer().map_err(err)?;
             let killer = child.clone_killer();
+            let flow = Flow::new();
             let terminal = Arc::new(Terminal {
                 master: Mutex::new(Some(pair.master)),
                 writer: Mutex::new(writer),
                 killer: Mutex::new(killer),
                 tree,
+                flow: Arc::clone(&flow),
+                id,
             });
 
             let exit = Arc::new(Mutex::new(None::<u32>));
-            pump(reader, channel, Arc::clone(&exit));
+            pump(reader, channel, Arc::clone(&exit), flow);
 
             // The waiter. ConPTY keeps its output pipe open after the shell exits, until
             // the pseudo-console is closed; so the reader would wait for ever on a shell
@@ -393,6 +518,11 @@ mod platform {
             writer.flush().map_err(err)
         }
 
+        pub fn ack(&self, id: u32, bytes: u64) -> Result<(), String> {
+            self.get(id)?.flow.ack(bytes);
+            Ok(())
+        }
+
         pub fn resize(&self, id: u32, cols: u16, rows: u16) -> Result<(), String> {
             let (cols, rows) = pty_size(cols, rows)?;
             let terminal = self.get(id)?;
@@ -408,7 +538,13 @@ mod platform {
                     pixel_width: 0,
                     pixel_height: 0,
                 })
-                .map_err(err)
+                .map_err(err)?;
+            // N-WP25's acceptance counts these: a gesture resizes each terminal it changed
+            // exactly once, when it ends.
+            if cfg!(debug_assertions) {
+                eprintln!("nazar-desktop: terminal {id} resized to {cols}x{rows}");
+            }
+            Ok(())
         }
 
         pub fn close(&self, id: u32) -> Result<(), String> {
@@ -453,11 +589,13 @@ mod platform {
     }
 
     /// The reader and the pacing sender for one terminal. The sender ends after the reader
-    /// does, having sent what was left and then the `exit` message.
+    /// does, having sent what was left and then the `exit` message. The reader reads only
+    /// while the page has room for more (`Flow`).
     fn pump(
         mut reader: Box<dyn Read + Send>,
         channel: Channel<InvokeResponseBody>,
         exit: Arc<Mutex<Option<u32>>>,
+        flow: Arc<Flow>,
     ) {
         struct Shared {
             pending: Vec<u8>,
@@ -476,10 +614,12 @@ mod platform {
             std::thread::spawn(move || {
                 let mut buffer = vec![0u8; READ_BUFFER];
                 loop {
+                    flow.wait_for_room();
                     let read = match reader.read(&mut buffer) {
                         Ok(0) | Err(_) => break,
                         Ok(read) => read,
                     };
+                    flow.read(read);
                     if let Ok(mut state) = shared.0.lock() {
                         state.pending.extend_from_slice(&buffer[..read]);
                     }
@@ -719,6 +859,10 @@ mod platform {
             Err(NOT_YET.to_owned())
         }
 
+        pub fn ack(&self, _id: u32, _bytes: u64) -> Result<(), String> {
+            Err(NOT_YET.to_owned())
+        }
+
         pub fn resize(&self, _id: u32, _cols: u16, _rows: u16) -> Result<(), String> {
             Err(NOT_YET.to_owned())
         }
@@ -743,9 +887,17 @@ mod tests {
 
     use serde_json::Value;
 
-    /// The four commands, as `build.rs` declares them, `main.rs` registers them and
-    /// `capabilities/panes.json` grants them.
-    const COMMANDS: [&str; 4] = ["pane_open", "pane_write", "pane_resize", "pane_close"];
+    /// The six commands, as `build.rs` declares them, `main.rs` registers them and
+    /// `capabilities/panes.json` grants them. N-WP25 added the last two: the bytes path for
+    /// xterm.js's mouse reports, and the acknowledgement the reader's credit waits on.
+    const COMMANDS: [&str; 6] = [
+        "pane_open",
+        "pane_write",
+        "pane_resize",
+        "pane_close",
+        "pane_write_bytes",
+        "pane_ack",
+    ];
 
     /// The permission a pane command is granted by, as `tauri-build` names it.
     fn permission(command: &str) -> String {
@@ -931,10 +1083,40 @@ mod tests {
                 InvokeResponseBody::Raw(_) => panic!("the exit message is JSON, not bytes"),
             }
         }
-        let page = std::fs::read_to_string(crate_file(&["shell", "panes.js"])).expect("panes.js");
+        // The page is TypeScript in `packages/panes/web/`, bundled into `shell/vendor/`.
+        let page = std::fs::read_to_string(crate_file(&[
+            "..",
+            "..",
+            "packages",
+            "panes",
+            "web",
+            "terminal.ts",
+        ]))
+        .expect("packages/panes/web/terminal.ts");
         assert!(
-            page.contains("exit"),
-            "panes.js does not read the exit message"
+            page.contains("'exit' in message"),
+            "the grid page does not read the exit message"
         );
+    }
+
+    #[test]
+    fn the_page_calls_every_pane_command_by_the_name_it_is_granted_under() {
+        // A command renamed on one side and not the other compiles, starts, and fails on
+        // the first call with "not allowed" — exactly the failure build.rs describes.
+        let page = std::fs::read_to_string(crate_file(&[
+            "..",
+            "..",
+            "packages",
+            "panes",
+            "web",
+            "terminal.ts",
+        ]))
+        .expect("packages/panes/web/terminal.ts");
+        for command in COMMANDS {
+            assert!(
+                page.contains(&format!("'{command}'")),
+                "the grid page never calls {command}"
+            );
+        }
     }
 }

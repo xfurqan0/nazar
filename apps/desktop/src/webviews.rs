@@ -66,6 +66,22 @@ pub const CANVAS: &str = "canvas";
 /// The terminals' webview. `capabilities/panes.json` names it, and nothing else does.
 pub const PANES: &str = "panes";
 
+/// Whether the panes page exists, and where it sits. Only a debug build ever asks for
+/// anything but `Off` (`main.rs`, `panes_layout`); N-WP26's two views replace the other
+/// two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanesLayout {
+    /// No panes page: the canvas fills the window, as it always did.
+    Off,
+    /// `--panes`: the canvas on the left half, the panes page on the right (N-WP24).
+    Beside,
+    /// `--panes-alone`: the panes page over the whole window and the canvas's webview
+    /// hidden — the grid at full width, which N-WP25's acceptance needs for twelve
+    /// terminals on one 1080p screen. N-WP22 measured the same arrangement as `hide()`
+    /// and a bounds change.
+    Alone,
+}
+
 /// The window's entry in `tauri.conf.json`.
 fn main_config(app: &App) -> tauri::Result<tauri::utils::config::WindowConfig> {
     app.config()
@@ -105,23 +121,31 @@ mod platform {
         Window, WindowEvent,
     };
 
-    use super::{CANVAS, MAIN_WINDOW, PANES, allowed, canvas_may_navigate_to, main_config};
+    use super::{
+        CANVAS, MAIN_WINDOW, PANES, PanesLayout, allowed, canvas_may_navigate_to, main_config,
+    };
 
     /// The panes page, from the shell's own assets.
     const PANES_PAGE: &str = "panes.html";
 
     /// Build the main window, the canvas's webview in it, and — only when asked — the
-    /// panes page beside it.
-    pub fn build(app: &App, panes: bool) -> tauri::Result<()> {
+    /// panes page beside it or over it.
+    pub fn build(app: &App, layout: PanesLayout) -> tauri::Result<()> {
         let window = WindowBuilder::from_config(app, &main_config(app)?)?.build()?;
         let size = window.inner_size()?;
+        let panes = layout != PanesLayout::Off;
 
         let canvas = WebviewBuilder::new(CANVAS, WebviewUrl::App("index.html".into()))
             .on_navigation(|url| allowed(url, canvas_may_navigate_to));
 
         if panes {
-            let (left, right) = split(size);
-            window.add_child(canvas, left.0, left.1)?;
+            let (left, right) = bounds(layout, size);
+            let canvas = window.add_child(canvas, left.0, left.1)?;
+            if layout == PanesLayout::Alone {
+                // Kept, and only hidden: the boot sequence still navigates it to the
+                // canvas, and the tray's reload still reloads it.
+                canvas.hide()?;
+            }
             window.add_child(
                 WebviewBuilder::new(PANES, WebviewUrl::App(PANES_PAGE.into()))
                     .on_navigation(|url| allowed(url, panes_may_navigate_to))
@@ -147,7 +171,7 @@ mod platform {
 
         let handle = window.clone();
         window.on_window_event(move |event| match event {
-            WindowEvent::Resized(size) if panes => lay_out(&handle, *size),
+            WindowEvent::Resized(size) if panes => lay_out(&handle, layout, *size),
             WindowEvent::Focused(true) if !panes => {
                 if let Some(canvas) = handle.app_handle().get_webview(CANVAS) {
                     let _ = canvas.set_focus();
@@ -198,13 +222,24 @@ mod platform {
         )
     }
 
+    /// Where the canvas and the panes page go: the split, or — `--panes-alone` — the
+    /// whole window for the panes page and the same for the hidden canvas, so that showing
+    /// it again later would need no bounds of its own.
+    fn bounds(layout: PanesLayout, size: PhysicalSize<u32>) -> (Bounds, Bounds) {
+        if layout == PanesLayout::Alone {
+            let whole = (PhysicalPosition::new(0, 0), size);
+            return (whole, whole);
+        }
+        split(size)
+    }
+
     /// Re-apply the split. A minimised window reports a size of nothing, and is left alone
     /// so that restoring it does not start from two empty webviews.
-    fn lay_out(window: &Window, size: PhysicalSize<u32>) {
+    fn lay_out(window: &Window, layout: PanesLayout, size: PhysicalSize<u32>) {
         if size.width == 0 || size.height == 0 {
             return;
         }
-        let (left, right) = split(size);
+        let (left, right) = bounds(layout, size);
         let app = window.app_handle();
         for (label, (position, size)) in [(CANVAS, left), (PANES, right)] {
             if let Some(webview) = app.get_webview(label) {
@@ -246,6 +281,15 @@ mod platform {
                 assert_eq!((ls.height, rs.height), (height, height));
             }
         }
+
+        #[test]
+        fn alone_the_panes_page_has_the_whole_window() {
+            let size = PhysicalSize::new(1920, 1080);
+            let (canvas, panes) = bounds(PanesLayout::Alone, size);
+            assert_eq!(panes, (PhysicalPosition::new(0, 0), size));
+            assert_eq!(canvas, panes, "the hidden canvas keeps the window's bounds");
+            assert_eq!(bounds(PanesLayout::Beside, size), split(size));
+        }
     }
 }
 
@@ -257,12 +301,12 @@ mod platform {
 mod platform {
     use tauri::{App, AppHandle, Manager, WebviewWindow, WebviewWindowBuilder};
 
-    use super::{CANVAS, allowed, canvas_may_navigate_to, main_config};
+    use super::{CANVAS, PanesLayout, allowed, canvas_may_navigate_to, main_config};
 
     /// Build the window `tauri.conf.json` declares, as Tauri used to, under the label the
     /// capabilities name. `--panes` is not honoured here: the terminals are Windows-only
     /// until N-WP29.
-    pub fn build(app: &App, _panes: bool) -> tauri::Result<()> {
+    pub fn build(app: &App, _panes: PanesLayout) -> tauri::Result<()> {
         let mut config = main_config(app)?;
         config.label = CANVAS.to_owned();
         WebviewWindowBuilder::from_config(app, &config)?

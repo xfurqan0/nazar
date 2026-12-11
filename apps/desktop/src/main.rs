@@ -89,14 +89,20 @@ const BOOT_EVENT: &str = "boot-state";
 const HIDDEN_FLAG: &str = "--hidden";
 
 /// N-WP24: open the panes page beside the canvas. **Debug builds only** — see
-/// [`panes_enabled`].
+/// [`panes_layout`].
 const PANES_FLAG: &str = "--panes";
+
+/// N-WP25: the panes page over the whole window, the canvas hidden — the grid at full width,
+/// for "twelve terminals on one 1080p screen". **Debug builds only**, like `--panes`, which
+/// it implies. N-WP26's two views replace both.
+const PANES_ALONE_FLAG: &str = "--panes-alone";
 
 /// The lines `--help` adds in a debug build, where `--panes` exists.
 const HELP_DEBUG: &str = "
 Debug builds only:
   --panes          Open the panes page (N-WP24) beside the canvas: real terminals, in a
                    webview of their own. Off unless this is passed.
+  --panes-alone    The same page over the whole window, with the canvas hidden (N-WP25).
 ";
 
 const HELP: &str = "nazar-desktop - the Nazar canvas in a window and in the tray
@@ -155,7 +161,7 @@ fn main() {
         return;
     }
     let hidden = arguments.iter().any(|argument| argument == HIDDEN_FLAG);
-    let panes = panes_enabled(&arguments);
+    let panes = panes_layout(&arguments);
 
     let application = tauri::Builder::default()
         // First, as the plugin requires. A second launch does not start a second server:
@@ -183,7 +189,9 @@ fn main() {
             open_download_page,
             panes::pane_open,
             panes::pane_write,
+            panes::pane_write_bytes,
             panes::pane_resize,
+            panes::pane_ack,
             panes::pane_close
         ])
         .setup(move |app| {
@@ -194,7 +202,7 @@ fn main() {
                 server: Mutex::new(None),
                 config: Mutex::new(Config::load()),
             });
-            // Managed whether or not the panes page exists, so the four commands always
+            // Managed whether or not the panes page exists, so the six commands always
             // have their state; without the page there is no webview they are granted to.
             app.manage(panes::Terminals::default());
 
@@ -243,15 +251,28 @@ fn main() {
     });
 }
 
-/// Whether the panes page is opened: `--panes`, in a debug build.
+/// Whether the panes page is opened, and where: `--panes` beside the canvas,
+/// `--panes-alone` over the whole window, in a debug build.
 ///
 /// **Why debug-only, and why a flag.** The module launches processes, and until N-WP26
 /// gives it a switch of its own — off on install, in the settings — the only way to reach
-/// it should be one no installed copy can take. A release build ignores the flag. A flag
+/// it should be one no installed copy can take. A release build ignores both flags. A flag
 /// rather than an environment variable because a variable would be inherited by every
 /// shell the panes start and by the canvas server, and a flag is visible in Task Manager.
-fn panes_enabled(arguments: &[String]) -> bool {
-    cfg!(debug_assertions) && arguments.iter().any(|argument| argument == PANES_FLAG)
+fn panes_layout(arguments: &[String]) -> webviews::PanesLayout {
+    if !cfg!(debug_assertions) {
+        return webviews::PanesLayout::Off;
+    }
+    if arguments
+        .iter()
+        .any(|argument| argument == PANES_ALONE_FLAG)
+    {
+        webviews::PanesLayout::Alone
+    } else if arguments.iter().any(|argument| argument == PANES_FLAG) {
+        webviews::PanesLayout::Beside
+    } else {
+        webviews::PanesLayout::Off
+    }
 }
 
 /// Keep libraries loaded by bare name out of the current directory and `PATH`.
@@ -792,4 +813,42 @@ fn set_remotes(app: AppHandle, aliases: Vec<String>) -> Result<Vec<String>, Stri
 #[tauri::command]
 fn open_download_page() -> Result<(), String> {
     node::open_download_page()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn layout(arguments: &[&str]) -> webviews::PanesLayout {
+        panes_layout(
+            &arguments
+                .iter()
+                .map(|a| (*a).to_owned())
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    #[test]
+    fn the_panes_flags_choose_a_layout_in_a_debug_build_only() {
+        // Tests are a debug build, so both flags are honoured here; in a release build
+        // `cfg!(debug_assertions)` is false and every one of these is `Off`.
+        use webviews::PanesLayout::{Alone, Beside, Off};
+        let debug = cfg!(debug_assertions);
+        assert_eq!(layout(&[]), Off);
+        assert_eq!(layout(&["--hidden"]), Off);
+        assert_eq!(layout(&["--panes"]), if debug { Beside } else { Off });
+        assert_eq!(layout(&["--panes-alone"]), if debug { Alone } else { Off });
+        assert_eq!(
+            layout(&["--panes", "--panes-alone"]),
+            if debug { Alone } else { Off },
+            "alone implies the page"
+        );
+        assert_eq!(layout(&["--panes=1", "panes"]), Off, "only the exact flags");
+    }
+
+    #[test]
+    fn help_names_the_panes_flags_only_in_its_debug_part() {
+        assert!(!HELP.contains(PANES_FLAG));
+        assert!(HELP_DEBUG.contains(PANES_FLAG) && HELP_DEBUG.contains(PANES_ALONE_FLAG));
+    }
 }

@@ -12,6 +12,8 @@
 //! * **which program it runs** — [`windows_shell`], `pwsh`, else Windows PowerShell, else
 //!   `cmd`, each by full path;
 //! * **how its output is paced** — [`Pacer`], at most one send per [`FRAME`] while busy;
+//! * **when its reader stops** — [`Credit`], once [`ACK_WINDOW`] bytes are read and not yet
+//!   parsed by the page (N-WP25);
 //! * **whether a size is one** — [`pty_size`];
 //! * **where each webview may go** — [`panes_may_navigate`] and [`canvas_may_navigate`].
 //!
@@ -398,6 +400,91 @@ impl Pacer {
     /// Record a send at `now`.
     pub fn sent(&mut self, now: Instant) {
         self.last = Some(now);
+    }
+}
+
+/* ------------------------------------------------------------------ *
+ * Flow control
+ * ------------------------------------------------------------------ */
+
+/// How much of one terminal's output may be read from ConPTY and not yet acknowledged by
+/// the page before the reader stops reading (N-WP25).
+///
+/// The page acknowledges bytes once xterm.js has parsed them (`pane_ack`). Without a limit
+/// nothing slows a terminal the page cannot keep up with. N-WP25 measured twelve terminals
+/// flooding for twelve seconds beside a thirteenth, quiet one, three runs each way, back to
+/// back (`docs/PROJECT.md` §8). With the limit lifted the newest line on screen was 1.7 –
+/// 2.6 s old (p95) and still falling behind, 2.0 – 8.5 MB sat in the page unparsed, and a
+/// key typed into the quiet terminal took 0.9 – 2.8 s (p95) to come back. With this window:
+/// 207 – 282 ms, 130 – 192 KB, and 114 – 192 ms, for 4.8 MB/s of output against 5.2 – 5.9.
+/// A reader that has this much in flight waits, ConPTY's pipe fills, and the program
+/// writing to it blocks — what a real terminal does when it cannot draw as fast as it is
+/// written to.
+///
+/// Only this one size was measured; a larger window trades echo for throughput, and
+/// changing it is a change to measure again.
+pub const ACK_WINDOW: u64 = 64 * 1024;
+
+/// One terminal's credit: what has been read and not yet acknowledged.
+///
+/// An acknowledgement larger than what is outstanding counts as all of it — so a page that
+/// acknowledges too much, by a bug or on purpose, can never buy more than one window in
+/// flight.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Credit {
+    window: u64,
+    unacked: u64,
+    closed: bool,
+    high_water: u64,
+}
+
+impl Credit {
+    /// A terminal with nothing in flight.
+    #[must_use]
+    pub fn new(window: u64) -> Self {
+        Credit {
+            window,
+            unacked: 0,
+            closed: false,
+            high_water: 0,
+        }
+    }
+
+    /// Whether the reader may read again: there is room in the window, or the terminal is
+    /// closing and the reader must run to its end-of-file.
+    #[must_use]
+    pub fn may_read(&self) -> bool {
+        self.closed || self.unacked < self.window
+    }
+
+    /// `bytes` were read and are on their way to the page.
+    pub fn read(&mut self, bytes: usize) {
+        self.unacked = self
+            .unacked
+            .saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX));
+        self.high_water = self.high_water.max(self.unacked);
+    }
+
+    /// The page has parsed `bytes`.
+    pub fn ack(&mut self, bytes: u64) {
+        self.unacked = self.unacked.saturating_sub(bytes);
+    }
+
+    /// The terminal is ending: the reader is let go whatever is outstanding.
+    pub fn close(&mut self) {
+        self.closed = true;
+    }
+
+    /// Read and not yet acknowledged.
+    #[must_use]
+    pub fn unacked(&self) -> u64 {
+        self.unacked
+    }
+
+    /// The most that was ever outstanding at once.
+    #[must_use]
+    pub fn high_water(&self) -> u64 {
+        self.high_water
     }
 }
 
@@ -797,6 +884,70 @@ mod tests {
         assert!(
             sends >= ceiling - 2,
             "{sends} sends: the pacer starved the page"
+        );
+    }
+
+    /* ---- flow control ------------------------------------------------- */
+
+    #[test]
+    fn the_reader_stops_at_the_window_and_starts_again_when_the_page_catches_up() {
+        let mut credit = Credit::new(1000);
+        assert!(credit.may_read());
+        credit.read(600);
+        assert!(credit.may_read(), "600 of 1000 in flight");
+        credit.read(600);
+        assert!(
+            !credit.may_read(),
+            "a read may overshoot the window, and then it stops"
+        );
+        assert_eq!((credit.unacked(), credit.high_water()), (1200, 1200));
+        credit.ack(200);
+        assert!(
+            !credit.may_read(),
+            "a full window is a full window: 1000 of 1000 waits"
+        );
+        credit.ack(1);
+        assert!(credit.may_read(), "999 of 1000 reads");
+        credit.ack(1000);
+        assert_eq!(credit.unacked(), 0);
+        assert_eq!(credit.high_water(), 1200, "the high-water mark is kept");
+    }
+
+    #[test]
+    fn an_acknowledgement_never_buys_more_than_one_window() {
+        let mut credit = Credit::new(1000);
+        credit.ack(u64::MAX);
+        assert_eq!(credit.unacked(), 0);
+        credit.read(999);
+        assert!(credit.may_read());
+        credit.read(1);
+        assert!(
+            !credit.may_read(),
+            "an early over-acknowledgement is not banked"
+        );
+        credit.read(usize::MAX);
+        assert_eq!(credit.unacked(), u64::MAX, "and nothing wraps");
+    }
+
+    #[test]
+    fn a_closing_terminal_lets_its_reader_go() {
+        let mut credit = Credit::new(10);
+        credit.read(10_000);
+        assert!(!credit.may_read());
+        credit.close();
+        assert!(
+            credit.may_read(),
+            "the reader runs on to its end-of-file and exits"
+        );
+    }
+
+    #[test]
+    fn the_window_is_the_one_n_wp25_measured() {
+        // docs/PROJECT.md §8: changing it is a change to re-measure.
+        assert_eq!(ACK_WINDOW, 64 * 1024);
+        assert!(
+            ACK_WINDOW >= READ_BUFFER as u64,
+            "a window must hold a whole read"
         );
     }
 
