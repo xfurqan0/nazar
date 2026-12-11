@@ -51,6 +51,7 @@ import {
   resizeCard,
   screenToCanvas,
   treeMaxWidth,
+  wheelZoomFactor,
   zoomAt,
   type CardSpec,
   type ResizeBounds,
@@ -452,6 +453,50 @@ test('zoomAt returns the same viewport once it is pinned at a limit', () => {
   assert.equal(zoomAt(pinned, 2, 10, 10), pinned);
   const floored = { x: 0, y: 0, scale: MIN_SCALE };
   assert.equal(zoomAt(floored, 0.5, 10, 10), floored);
+});
+
+test('the zoom range is 25 % to 200 %', () => {
+  assert.equal(MIN_SCALE, 0.25);
+  assert.equal(MAX_SCALE, 2);
+});
+
+test('a wheel zooms toward the pointer and stops at both ends of the range', () => {
+  // A hundred mouse notches each way from 100 %: the scale lands on the limits and stays,
+  // and the canvas point under the pointer never moves while it is still zooming.
+  const point = { x: 640, y: 360 };
+  for (const deltaY of [-100, 100]) {
+    let view = { x: 25, y: -40, scale: 1 };
+    const under = screenToCanvas(view, point.x, point.y);
+    for (let notch = 0; notch < 100; notch += 1) {
+      view = zoomAt(view, wheelZoomFactor({ deltaY, deltaMode: 0, ctrlKey: false }), point.x, point.y);
+      const now = screenToCanvas(view, point.x, point.y);
+      assert.ok(Math.abs(now.x - under.x) < 1e-6 && Math.abs(now.y - under.y) < 1e-6);
+    }
+    assert.equal(view.scale, deltaY < 0 ? MAX_SCALE : MIN_SCALE);
+  }
+});
+
+test('what one wheel event is worth: a notch, a line, a page, a pinch step', () => {
+  const plain = (deltaY: number, deltaMode = 0): number => wheelZoomFactor({ deltaY, deltaMode, ctrlKey: false });
+  const pinch = (deltaY: number): number => wheelZoomFactor({ deltaY, deltaMode: 0, ctrlKey: true });
+  // Rolled away zooms in, towards you zooms out, and the two cancel.
+  assert.ok(plain(-100) > 1 && plain(100) < 1);
+  assert.ok(Math.abs(plain(-100) * plain(100) - 1) < 1e-12);
+  // One mouse notch is about 14 %.
+  assert.ok(Math.abs(plain(100) - Math.exp(-0.15)) < 1e-12);
+  // Three lines of a line-mode wheel are a notch and a half, and a page is capped like a flick.
+  assert.ok(Math.abs(plain(3, 1) - Math.exp(-48 * 0.0015)) < 1e-12);
+  assert.equal(plain(1, 2), plain(10_000));
+  assert.equal(plain(10_000), Math.exp(-120 * 0.0015));
+  // A trackpad's small steps add up smoothly: ten steps of 10 px are one notch.
+  assert.ok(Math.abs(plain(10) ** 10 - plain(100)) < 1e-12);
+  // A pinch step is worth more per pixel than a wheel, and Ctrl with a mouse notch is capped.
+  assert.ok(pinch(-4) > plain(-4));
+  assert.equal(pinch(-100), Math.exp(25 * 0.01));
+  // Nothing, or nonsense, is no zoom at all.
+  assert.equal(plain(0), 1);
+  assert.equal(plain(Number.NaN), 1);
+  assert.equal(pinch(Number.POSITIVE_INFINITY), 1);
 });
 
 test('fitToBox never scales up and centres what it shrinks', () => {

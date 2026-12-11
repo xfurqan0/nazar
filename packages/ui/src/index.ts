@@ -38,9 +38,11 @@ export {
   resizeCard,
   screenToCanvas,
   treeMaxWidth,
+  wheelZoomFactor,
   zoomAt,
 } from './layout.js';
 export type {
+  WheelLike,
   Box,
   CardBox,
   CardMinimum,

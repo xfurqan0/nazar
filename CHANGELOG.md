@@ -73,6 +73,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   each of those itself, so the canvas should behave exactly as it did. Tauri is
   held to its 2.11 releases while the feature is on. Linux and macOS are
   unchanged.
+- **The canvas zooms from 25 % to 200 %, and the wheel zooms smoothly.** The
+  top of the range was 300 %, where a card fills the screen and reads no
+  better. A mouse notch zooms about 14 % toward the pointer, a trackpad's small
+  steps add up to the same, a pinch (which browsers send as Ctrl and the wheel)
+  zooms without ever reaching the browser's own page zoom, and one event can no
+  longer leap. A wheel over anything inside the canvas that scrolls scrolls it.
+  The zoom is not remembered across a reload, as the pan never was.
 
 ### Removed
 

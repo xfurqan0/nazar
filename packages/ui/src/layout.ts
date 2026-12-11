@@ -17,8 +17,9 @@
  *   tree it has to contain. This is the WP4c bug fix: the card used to be sized
  *   by how many columns happened to fit the browser window, so a narrow window
  *   drew a card too small for its own tree.
- * - **`zoomAt`**: the wheel-zoom arithmetic, kept out of the event handler so
- *   "the point under the cursor does not move" is a test and not a hope.
+ * - **`zoomAt`** and **`wheelZoomFactor`**: the wheel-zoom arithmetic, kept out of
+ *   the event handler so "the point under the cursor does not move", the range and
+ *   what a mouse notch or a pinch step is worth are tests and not hopes.
  *
  * Free placement of the cards themselves lives next door in `pack.ts`.
  */
@@ -780,9 +781,17 @@ export interface Viewport {
   readonly scale: number;
 }
 
-/** Zoom range fixed in the WP4 brief. */
+/**
+ * The zoom range: 25 % to 200 %, for the wheel, a pinch and the `+`/`-` keys alike.
+ *
+ * WP4's brief fixed 25 % to 300 %. The top was lowered on 2026-12-12 with the wheel's
+ * rework: at 200 % a card's 12 px text is 24 px and the card already fills most of a
+ * laptop screen, and past it nothing is easier to read, only harder to find. At 25 % a
+ * card is still a coloured frame with its bead, which is what a canvas of fifty
+ * sessions needs to show.
+ */
 export const MIN_SCALE = 0.25;
-export const MAX_SCALE = 3;
+export const MAX_SCALE = 2;
 
 export function clampScale(scale: number, min = MIN_SCALE, max = MAX_SCALE): number {
   if (!Number.isFinite(scale)) return min;
@@ -810,6 +819,43 @@ export function zoomAt(
     y: screenY - (screenY - view.y) * ratio,
     scale: next,
   };
+}
+
+/** What a wheel event says, as {@link wheelZoomFactor} reads it. */
+export interface WheelLike {
+  readonly deltaY: number;
+  /** `WheelEvent.deltaMode`: 0 pixels, 1 lines, 2 pages. */
+  readonly deltaMode: number;
+  /** A trackpad pinch arrives as a wheel with Ctrl held, on every browser this runs in. */
+  readonly ctrlKey: boolean;
+}
+
+/** One line of a line-mode wheel, in pixels: what Chromium and Firefox scroll per line. */
+const WHEEL_LINE_PX = 16;
+/** One page of a page-mode wheel, in pixels. */
+const WHEEL_PAGE_PX = 800;
+/** A plain wheel: one mouse notch (100 px) zooms by about 14 %. */
+const WHEEL_RATE = 0.0015;
+/** A pinch: its steps are a few pixels each, so each is worth more. */
+const PINCH_RATE = 0.01;
+/** No single event moves more than this, so a fast flick or a page-mode wheel cannot leap. */
+const WHEEL_STEP_PX = 120;
+/** And no single pinch step: Ctrl with a mouse wheel is 100 px a notch, and must not leap either. */
+const PINCH_STEP_PX = 25;
+
+/**
+ * The zoom factor one wheel event asks for: above 1 zooms in (the wheel rolled away, a
+ * pinch spread), below 1 zooms out, exactly 1 for nothing. Proportional to the wheel's
+ * own distance rather than a fixed step per event, so a trackpad's many small events
+ * zoom smoothly and a mouse's few large ones in steps.
+ */
+export function wheelZoomFactor(event: WheelLike): number {
+  const unit = event.deltaMode === 1 ? WHEEL_LINE_PX : event.deltaMode === 2 ? WHEEL_PAGE_PX : 1;
+  const distance = event.deltaY * unit;
+  if (!Number.isFinite(distance) || distance === 0) return 1;
+  const cap = event.ctrlKey ? PINCH_STEP_PX : WHEEL_STEP_PX;
+  const step = Math.max(-cap, Math.min(cap, distance));
+  return Math.exp(-step * (event.ctrlKey ? PINCH_RATE : WHEEL_RATE));
 }
 
 /** Where a screen point lands in canvas coordinates. */

@@ -63,6 +63,7 @@ import {
   patternTransform,
   resizeCard,
   screenToCanvas,
+  wheelZoomFactor,
   zoomAt,
 } from '../src/layout.ts';
 import type { NamesState } from '../src/names.ts';
@@ -2578,6 +2579,19 @@ function start(): void {
   const inNote = (node: EventTarget | null): boolean =>
     node instanceof Element && node.closest('.nz-note') !== null;
 
+  /**
+   * True when a wheel event happened over something inside the canvas that can scroll
+   * vertically itself — it keeps the wheel. Walked up to the canvas, never past it.
+   */
+  const scrollsUnder = (node: EventTarget | null): boolean => {
+    for (let at = node instanceof Element ? node : null; at !== null && at !== host; at = at.parentElement) {
+      if (!(at instanceof HTMLElement) || at.scrollHeight <= at.clientHeight) continue;
+      const overflow = getComputedStyle(at).overflowY;
+      if (overflow === 'auto' || overflow === 'scroll') return true;
+    }
+    return false;
+  };
+
   /** The note a pointer event happened in, if it happened in one. */
   const noteIdAt = (node: EventTarget | null): string | undefined =>
     node instanceof Element
@@ -3032,15 +3046,21 @@ function start(): void {
       // A wheel over a note scrolls the note. Zooming the canvas out from under
       // somebody who is reading their own paragraph is not what the gesture
       // means there, and a note taller than its box has no other way to scroll.
-      if (inNote(event.target)) return;
+      // The same for anything else on the canvas that scrolls; the drawer, the
+      // settings, the menus and the history are outside this element altogether.
+      if (inNote(event.target) || scrollsUnder(event.target)) return;
+      // Taken from the page even at a limit: a wheel over the canvas zooms it or
+      // does nothing, and a pinch must never fall through to the browser's own zoom.
       event.preventDefault();
       const rect = host.getBoundingClientRect();
-      view = zoomAt(
+      const next = zoomAt(
         view,
-        Math.exp(-event.deltaY * 0.0015),
+        wheelZoomFactor(event),
         event.clientX - rect.left,
         event.clientY - rect.top,
       );
+      if (next === view) return;
+      view = next;
       applyView();
     },
     { passive: false },
