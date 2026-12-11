@@ -59,6 +59,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **The desktop app's canvas webview shows the canvas this app serves and
+  nothing else, and only that page can use the app's commands.** This applies
+  to every desktop release so far, 0.2.0 included, with or without the
+  terminals. The webview could be navigated to any address but the app's own
+  pages, and the permission that gives the canvas its commands matched any port
+  on `127.0.0.1` and `localhost`: a page from another program's local server,
+  had it ever been loaded there, could have used every one of them — the
+  start-with-Windows switch, recording mode and the ssh hosts (both of which
+  restart the canvas server) and the jump — and, in the unreleased terminals
+  module below, its switches.
+  The webview now goes only to the boot page and to
+  `http://127.0.0.1:<the port of the server the app started or adopted>`,
+  following that port when a restart changes it; every command the canvas
+  calls also checks that the calling page is on exactly that origin; and
+  `localhost` is no longer granted. The canvas's links were already opened with
+  `window.open`, which this does not touch.
+- **The desktop app's pages hold only the Tauri permissions they use.** Both the
+  boot page and the canvas — in every desktop release so far, 0.2.0 included —
+  were granted Tauri's `core:default`: its window, webview, tray, menu, image,
+  path, app and resource commands and the right to emit events to any webview,
+  none of which either page calls. Each now holds event listening and its own
+  commands, and nothing else.
+- **Terminals (unreleased, Windows):** a terminal's output can no longer be
+  read by any webview but the terminals' own. Tauri 2.11 keeps a channel
+  message too large to hand to its page directly in a queue the whole app
+  shares, and any webview could fetch from it by number with a command no
+  permission covers; a page in the canvas's webview could have taken chunks of
+  terminal output, and a terminal whose chunk was taken stopped. Every output
+  message is now small enough to be handed to the terminals' page directly, so
+  no terminal byte ever enters that queue. In the same unreleased module: a
+  terminal still opening when its page reloads, or when the module is switched
+  off, is ended instead of running on unseen; `claude` or `codex` started
+  through an npm `.cmd` shim can no longer run a `node.cmd` planted in the
+  project's folder (`NoDefaultCurrentDirectoryInExePath` is set for every
+  terminal, whichever shell); the terminals' page has no browser reload keys or
+  reload menu, since a reload ends every terminal; and the page is never shown
+  a path when a terminal cannot be opened — a folder that will not open falls
+  back to home and says so, and a `~` root cannot leave the home folder through
+  a drive letter or `..`.
 - **The desktop app on Windows loads libraries by name only from its own
   folder and System32.** It calls `SetDefaultDllDirectories` before anything
   else, so a DLL dropped in the folder Nazar was started from, or in any folder

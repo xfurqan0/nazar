@@ -247,13 +247,41 @@ the module is on with a pane and a session (one pass ≈ 15 ms, nearly all of it
 snapshot); with the module off there is no timer. What N-WP28's confirmation will name is
 `nazar_shell::link::panes_with_agents`.
 
+**Settled by N-WP26s (2026-12-11, PROJECT.md §8)**, a review's findings, each reproduced or
+read before it was fixed, and these invariants now enforced. **No terminal byte ever leaves
+the panes webview**: a channel message Tauri 2.11 judges too large to evaluate into its page
+waits in one queue the whole application shares, and any webview — the canvas's included —
+could fetch it by number with a command the access-control list does not check; so output
+goes as JSON strings of base64, at most 6,000 bytes each and so always under the 8,192-byte
+line for direct delivery (`nazar_shell::panes::output_messages`, with a test that no message
+can reach it), and the queue never holds a terminal byte, whatever version of Tauri keeps
+it. **The canvas's origin is exact**: its webview navigates to the boot page and to
+`http://127.0.0.1:<the port of the server this shell started or adopted>` and nowhere else,
+following the port when a restart changes it, and every canvas command checks the calling
+page's address against that origin as well — the capability still matches any loopback port,
+because the port is known only at run time and Tauri 2.11 cannot take back a capability it
+added. **Each page holds only what it calls**: `core:default` is gone from all three
+capabilities, leaving event listening and each page's own commands. **An opening terminal
+cannot outlive its page**: every page load, module switch-off and quit starts a new
+generation; a terminal still opening when that happens is ended as it reaches the table, and
+a request from a page that has gone opens nothing. Besides those: every shell kind keeps the
+current folder out of the search for a program named bare
+(`NoDefaultCurrentDirectoryInExePath`), because an npm `.cmd` shim runs `node` under
+`cmd.exe`; typing is queued and written by a thread of each terminal's own, in order, so a
+program that stops reading blocks only its own terminal; the panes page's browser reload keys
+are off and its browser menu is shown only inside a terminal; a project tab's folder is
+looked at off the window's thread; a tilde root cannot leave home through a drive, a root or
+`..`; a folder that will not open falls back to home; and the panes page is told a fixed
+sentence, never a path, when a terminal does not open.
+
 ### Building blocks (surveyed 2026-10-27)
 
 - **Pseudo-terminal: [`portable-pty`](https://github.com/wezterm/wezterm/tree/main/pty)**
   (MIT, from WezTerm; ConPTY on Windows, resize supported), used directly. `tauri-plugin-pty`
   is too young to depend on: its docs.rs build failed at 0.1.0.
 - **Transport: one Tauri [`Channel`](https://v2.tauri.app/develop/calling-frontend/) per
-  terminal**, raw bytes, reads coalesced. Tauri's own docs put events at small JSON payloads
+  terminal**, raw bytes, reads coalesced — since N-WP26s as base64 strings small enough to be
+  evaluated straight into the panes page, never parked where another webview could fetch them. Tauri's own docs put events at small JSON payloads
   and channels at ordered streams. The bytes go from Rust to the grid page and nowhere else.
 - **Renderer: xterm.js**, bundled into the shell's assets. Version 6.0.0 removed the canvas
   renderer, leaving WebGL or the DOM. Chromium and WebKit have capped live WebGL contexts per
