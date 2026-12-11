@@ -73,8 +73,8 @@ portable-pty = "0.9"
 # puts it back; N-WP29 measures the rest. Merged with the declaration above by Cargo, and
 # by resolver 2 only when building for Windows.
 tauri = { version = "~2.11", features = ["unstable"] }
-# N-WP26: WebView2's own focus event, so the shell knows which of its two webviews the
-# person was last in and can give the keyboard back to it (`webviews.rs`). Already in the
+# N-WP26: WebView2's own focus events, so the shell knows which of its two webviews holds the
+# keyboard and which the person was last in, and can give it back (`webviews.rs`). Already in the
 # graph — it is how wry talks to WebView2 — and named here at the version wry uses, so the
 # controller wry hands out and the handler built here are the same types.
 webview2-com = "0.38"

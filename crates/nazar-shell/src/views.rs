@@ -192,6 +192,76 @@ pub fn focus_target(view: Option<PaneView>, last: Pane) -> Pane {
     }
 }
 
+/// Where the keyboard is, as each webview's WebView2 controller reports it: which webview
+/// holds it now, if either does, and which one held it last.
+///
+/// **Why the shell has to know who holds it, and not only who held it last.** In Tauri's
+/// multiwebview mode a webview taking the keyboard while none had it is reported to the
+/// window as `Focused(true)`, the same event a window brought back by Alt+Tab gets. N-WP26
+/// gave the keyboard back on every `Focused(true)`, and giving it to the webview that already
+/// held it made WebView2 report it lost and taken again — another `Focused(true)`; the grid's
+/// page saw 250 to 300 focus and blur events a second for as long as the window was open,
+/// the terminal's cursor blinked throughout, and every key typed was lost in the churn
+/// (`docs/PROJECT.md` §8, the typing fix). So the keyboard is given only when no webview holds it — the window
+/// itself has it, after Alt+Tab, a click on the taskbar or a restore from the tray.
+///
+/// The window's own focus is no guide either: a child webview holding the keyboard is
+/// exactly when the top-level window does *not* have it, so "only while the window is
+/// focused" was never true while the person was in either page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Keyboard {
+    holder: Option<Pane>,
+    last: Pane,
+}
+
+impl Keyboard {
+    /// `pane` took the keyboard. In multiwebview mode the webview taking it reports that
+    /// before the one losing it reports the loss.
+    pub fn got(&mut self, pane: Pane) {
+        self.holder = Some(pane);
+        self.last = pane;
+    }
+
+    /// `pane` lost the keyboard: to the other webview — already recorded, so nothing
+    /// changes — or to another application, and then neither holds it.
+    pub fn lost(&mut self, pane: Pane) {
+        if self.holder == Some(pane) {
+            self.holder = None;
+        }
+    }
+
+    /// The webview that holds the keyboard now, if either does.
+    #[must_use]
+    pub fn holder(&self) -> Option<Pane> {
+        self.holder
+    }
+
+    /// The webview that held it last.
+    #[must_use]
+    pub fn last(&self) -> Pane {
+        self.last
+    }
+
+    /// The window was reported focused: the webview to give the keyboard to, or `None` when
+    /// one already holds it — the report came from that webview taking it, and giving it
+    /// again is what looped.
+    #[must_use]
+    pub fn on_window_focused(&self, view: Option<PaneView>) -> Option<Pane> {
+        match self.holder {
+            Some(_) => None,
+            None => Some(focus_target(view, self.last)),
+        }
+    }
+
+    /// The view changed, or a jump wants the keyboard in `wanted`: the webview to move it to,
+    /// or `None` when it is already there. Asked only while the application has the keyboard
+    /// (`holder` set, or the window itself focused), so a change never takes the foreground.
+    #[must_use]
+    pub fn move_to(&self, wanted: Pane) -> Option<Pane> {
+        (self.holder != Some(wanted)).then_some(wanted)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,5 +344,65 @@ mod tests {
             assert_eq!(focus_target(Some(PaneView::Split), last), last);
         }
         assert_eq!(Pane::default(), Pane::Canvas);
+    }
+
+    /// The typing fix: the report of a webview taking the keyboard is never answered by
+    /// giving it the keyboard again. N-WP26 answered every `Focused(true)`, and the grid's
+    /// webview lost and took the keyboard about a hundred times a second.
+    #[test]
+    fn a_webview_that_holds_the_keyboard_is_not_given_it_again() {
+        let mut keyboard = Keyboard::default();
+        // The person clicks into a terminal: WebView2 reports it, and Tauri reports the
+        // window focused because no webview held the keyboard before.
+        keyboard.got(Pane::Panes);
+        for view in [
+            None,
+            Some(PaneView::Canvas),
+            Some(PaneView::Split),
+            Some(PaneView::Grid),
+        ] {
+            assert_eq!(keyboard.on_window_focused(view), None, "{view:?}");
+        }
+        // A click from the grid into the canvas: the canvas reports first, then the grid.
+        keyboard.got(Pane::Canvas);
+        keyboard.lost(Pane::Panes);
+        assert_eq!(keyboard.holder(), Some(Pane::Canvas));
+        assert_eq!(keyboard.on_window_focused(Some(PaneView::Split)), None);
+    }
+
+    #[test]
+    fn after_alt_tab_the_keyboard_goes_back_where_it_was() {
+        let mut keyboard = Keyboard::default();
+        keyboard.got(Pane::Panes);
+        // Another application takes the keyboard: the grid reports the loss.
+        keyboard.lost(Pane::Panes);
+        assert_eq!(keyboard.holder(), None);
+        assert_eq!(keyboard.last(), Pane::Panes);
+        // Alt+Tab back: the window has it, no webview does.
+        assert_eq!(
+            keyboard.on_window_focused(Some(PaneView::Split)),
+            Some(Pane::Panes)
+        );
+        assert_eq!(
+            keyboard.on_window_focused(Some(PaneView::Canvas)),
+            Some(Pane::Canvas)
+        );
+        assert_eq!(keyboard.on_window_focused(None), Some(Pane::Canvas));
+        // A loss reported by the webview that does not hold it changes nothing.
+        keyboard.got(Pane::Canvas);
+        keyboard.lost(Pane::Panes);
+        assert_eq!(keyboard.holder(), Some(Pane::Canvas));
+    }
+
+    #[test]
+    fn a_view_change_or_a_jump_moves_the_keyboard_only_when_it_is_elsewhere() {
+        let mut keyboard = Keyboard::default();
+        keyboard.got(Pane::Canvas);
+        assert_eq!(keyboard.move_to(Pane::Panes), Some(Pane::Panes));
+        assert_eq!(keyboard.move_to(Pane::Canvas), None);
+        keyboard.got(Pane::Panes);
+        assert_eq!(keyboard.move_to(Pane::Panes), None);
+        keyboard.lost(Pane::Panes);
+        assert_eq!(keyboard.move_to(Pane::Panes), Some(Pane::Panes));
     }
 }

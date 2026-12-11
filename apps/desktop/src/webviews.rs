@@ -46,13 +46,14 @@
 //!    every `Resized` (N-WP22: 8–14 ms), and `auto_resize` is turned off and on with it.
 //! 2. **Keyboard focus after Alt+Tab.** wry forwards a window's `WM_SETFOCUS` to its own
 //!    webview and not to child webviews, so after switching back to Nazar nothing would
-//!    have the keyboard until a click. With the module off the canvas is given it back on
-//!    `Focused(true)`. With it on there are two candidates: each webview's WebView2
-//!    controller reports when it takes the keyboard (`GotFocus`), the shell remembers the
-//!    last one, and `Focused(true)` gives it back — or, in a view that shows only one, gives
-//!    it to that one (`nazar_shell::views::focus_target`). A view switch moves the keyboard
-//!    the same way, **only while the window has it**, so a switch never takes the
-//!    foreground from another application.
+//!    have the keyboard until a click. Each webview's WebView2 controller reports when it
+//!    takes the keyboard and when it loses it (`GotFocus`, `LostFocus`), so the shell knows
+//!    which one holds it and which held it last (`nazar_shell::views::Keyboard`), and
+//!    `Focused(true)` gives it back — to the last one, or, in a view that shows only one,
+//!    to that one — **only when neither holds it**: Tauri reports a child webview taking the
+//!    keyboard as `Focused(true)` too, and answering that by focusing it again looped. A
+//!    view switch or a jump moves the keyboard **only while the window is the foreground
+//!    window**, so it never takes the foreground from another application.
 //! 3. **Position.** wry tells a window's own webview when the window moves
 //!    (`NotifyParentWindowPositionChanged`, which WebView2 needs for popups and
 //!    accessibility) and does not tell child webviews. Every webview here is told on
@@ -419,66 +420,101 @@ mod platform {
         }
     }
 
-    /// Give the keyboard to the webview that should have it.
-    fn give_focus(app: &AppHandle) {
-        let Some(switches) = app.try_state::<Switches>() else {
-            if let Some(canvas) = app.get_webview(CANVAS) {
-                let _ = canvas.set_focus();
-            }
-            return;
-        };
-        if let Some(webview) = app.get_webview(label(switches.focus_target())) {
+    fn focus(app: &AppHandle, pane: Pane) {
+        if let Some(webview) = app.get_webview(label(pane)) {
             let _ = webview.set_focus();
         }
     }
 
+    /// The window was reported focused: give the keyboard to the webview that should have
+    /// it — **only when neither holds it.** Tauri reports a webview taking the keyboard as the
+    /// window being focused too, and answering that report by focusing the webview again
+    /// made WebView2 report a loss and a gain, and so another report — 250 to 300 focus and
+    /// blur events a second in the grid's page, measured — and every key typed into a
+    /// terminal was lost (`nazar_shell::views::Keyboard`).
+    fn give_focus(app: &AppHandle) {
+        let Some(switches) = app.try_state::<Switches>() else {
+            return;
+        };
+        if let Some(pane) = switches
+            .keyboard()
+            .on_window_focused(switches.runtime().shown())
+        {
+            focus(app, pane);
+        }
+    }
+
+    /// Whether this application has the keyboard: its window is the foreground window. Not
+    /// tao's `is_focused`, which is false whenever one of the child webviews holds the
+    /// keyboard — that is, whenever the person is in either page.
+    fn has_keyboard(app: &AppHandle) -> bool {
+        let Some(window) = main_window(app) else {
+            return false;
+        };
+        let Ok(hwnd) = window.hwnd() else {
+            return false;
+        };
+        // SAFETY: no arguments; it returns a handle, or null, and is only compared.
+        let foreground = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+        !hwnd.0.is_null() && foreground.0 as isize == hwnd.0 as isize
+    }
+
     /// N-WP27, *show this pane*: the keyboard to the grid, so the page can put it in the
-    /// pane's terminal — again only while the window has it, so a jump never takes the
-    /// foreground from another application.
+    /// pane's terminal — only while the application has it, so a jump never takes the
+    /// foreground from another application, and not again when the grid already holds it.
     pub fn focus_panes(app: &AppHandle) {
-        let focused = main_window(app)
-            .and_then(|window| window.is_focused().ok())
-            .unwrap_or(false);
-        if !focused {
+        if !has_keyboard(app) {
             return;
         }
-        if let Some(panes) = app.get_webview(PANES) {
-            let _ = panes.set_focus();
-            if let Some(switches) = app.try_state::<Switches>() {
-                switches.focused(Pane::Panes);
-            }
+        if let Some(switches) = app.try_state::<Switches>()
+            && let Some(pane) = switches.keyboard().move_to(Pane::Panes)
+        {
+            focus(app, pane);
         }
     }
 
     /// After a view change: move the keyboard to the view now shown — but only when the
-    /// window already has it. A switch from a hidden window, or from another application's
-    /// foreground, must not take the foreground; the next `Focused(true)` gives it then.
+    /// application already has it. A switch from a hidden window, or from another
+    /// application's foreground, must not take the foreground; the next `Focused(true)`
+    /// gives it then.
     fn move_focus(app: &AppHandle) {
-        let focused = main_window(app)
-            .and_then(|window| window.is_focused().ok())
-            .unwrap_or(false);
-        if focused {
-            give_focus(app);
+        if !has_keyboard(app) {
+            return;
+        }
+        if let Some(switches) = app.try_state::<Switches>()
+            && let Some(pane) = switches.keyboard().move_to(switches.focus_target())
+        {
+            focus(app, pane);
         }
     }
 
-    /// Remember which webview the person was last in: WebView2's own `GotFocus`, which
-    /// fires for a click, a tab into it and a programmatic focus alike.
+    /// Know which webview holds the keyboard: WebView2's own `GotFocus` and `LostFocus`,
+    /// which fire for a click, a tab into it, a programmatic focus and another application
+    /// taking the keyboard alike.
     fn watch_focus(webview: &Webview, pane: Pane) {
         let app = webview.app_handle().clone();
         let _ = webview.with_webview(move |platform| {
-            let handler = webview2_com::FocusChangedEventHandler::create(Box::new(move |_, _| {
-                if let Some(switches) = app.try_state::<Switches>() {
+            let got = app.clone();
+            let gained = webview2_com::FocusChangedEventHandler::create(Box::new(move |_, _| {
+                if let Some(switches) = got.try_state::<Switches>() {
                     switches.focused(pane);
+                }
+                Ok(())
+            }));
+            let lost = webview2_com::FocusChangedEventHandler::create(Box::new(move |_, _| {
+                if let Some(switches) = app.try_state::<Switches>() {
+                    switches.unfocused(pane);
                 }
                 Ok(())
             }));
             let mut token = 0i64;
             // SAFETY: the controller is the live one wry holds for this webview, the
-            // handler is a COM object that owns its closure, and `with_webview` runs this on
-            // the thread that owns the controller.
+            // handlers are COM objects that own their closures, and `with_webview` runs
+            // this on the thread that owns the controller.
             unsafe {
-                let _ = platform.controller().add_GotFocus(&handler, &mut token);
+                let controller = platform.controller();
+                let _ = controller.add_GotFocus(&gained, &mut token);
+                let _ = controller.add_LostFocus(&lost, &mut token);
             }
         });
     }

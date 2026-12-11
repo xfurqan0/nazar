@@ -42,7 +42,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use nazar_shell::panes::{TRUNCATION_MARK, WorkingDirectory, tab_folder};
-use nazar_shell::views::{Agent, Pane, PaneView, focus_target};
+use nazar_shell::views::{Agent, Keyboard, Pane, PaneView, focus_target};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, EventTarget, Manager, Webview};
 
@@ -168,9 +168,9 @@ pub struct Switches {
     tabs: Mutex<Tabs>,
     /// N-WP26s: whether each project tab's folder could be found, as last looked at.
     folders: Mutex<FolderLooks>,
-    /// The webview that last had the keyboard (`webviews.rs` records it from WebView2's own
-    /// focus events).
-    last_focus: Mutex<Pane>,
+    /// Which webview holds the keyboard now and which held it last (`webviews.rs` records it
+    /// from WebView2's own focus events).
+    keyboard: Mutex<Keyboard>,
     /// Held while a change is applied, so two clicks cannot create two webviews.
     gate: Mutex<()>,
 }
@@ -212,16 +212,31 @@ impl Switches {
 
     /// A webview took the keyboard.
     pub fn focused(&self, pane: Pane) {
-        if let Ok(mut last) = self.last_focus.lock() {
-            *last = pane;
+        if let Ok(mut keyboard) = self.keyboard.lock() {
+            keyboard.got(pane);
         }
     }
 
-    /// Which webview should have the keyboard now.
+    /// A webview lost the keyboard.
+    pub fn unfocused(&self, pane: Pane) {
+        if let Ok(mut keyboard) = self.keyboard.lock() {
+            keyboard.lost(pane);
+        }
+    }
+
+    /// Where the keyboard is.
+    #[must_use]
+    pub fn keyboard(&self) -> Keyboard {
+        self.keyboard
+            .lock()
+            .map(|keyboard| *keyboard)
+            .unwrap_or_default()
+    }
+
+    /// Which webview should have the keyboard in the view shown now.
     #[must_use]
     pub fn focus_target(&self) -> Pane {
-        let last = self.last_focus.lock().map(|last| *last).unwrap_or_default();
-        focus_target(self.runtime().shown(), last)
+        focus_target(self.runtime().shown(), self.keyboard().last())
     }
 }
 
