@@ -308,17 +308,7 @@ fn main() {
 
     application.run(|app, event| {
         if matches!(event, RunEvent::Exit) {
-            // The child server goes before this process does. On Windows the job object
-            // in `server.rs` would take it anyway, but a shell that relied on that would
-            // be relying on a safety net for its ordinary path.
-            stop_server(app);
-            // N-WP26s: the link worker stops before the terminals it reads go.
-            links::shut_down(app);
-            // N-WP28: the arrangement as it was last proposed, should a write have failed.
-            // The terminals ending below change nothing in it.
-            remember::flush(app);
-            // The terminals too, and for the same reason.
-            panes::shut_down(app);
+            exit_work(app);
         }
     });
 }
@@ -710,6 +700,54 @@ fn restart_server(app: &AppHandle) -> Result<(), String> {
 pub fn shut_down(app: &AppHandle) {
     stop_server(app);
     app.exit(0);
+    // N-WP28: the exit is a request the window's event loop acts on, and measured, it acted
+    // on it 0.5 to 18.7 s later — tao (0.35) leaves its loop only at the first paint after the
+    // request, and with terminals on the page that paint can wait. A quit the person
+    // confirmed must not sit there with their agents still running, so after a grace the
+    // same exit work is done here and the process ends.
+    let handle = app.clone();
+    let _ = std::thread::Builder::new()
+        .name("nazar-exit".into())
+        .spawn(move || {
+            std::thread::sleep(EXIT_GRACE);
+            if EXITING.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            if cfg!(debug_assertions) {
+                eprintln!(
+                    "nazar-desktop: the event loop had not ended {} ms after the quit; ending here",
+                    EXIT_GRACE.as_millis()
+                );
+            }
+            exit_work(&handle);
+            handle.cleanup_before_exit();
+            std::process::exit(0);
+        });
+}
+
+/// How long the event loop is given to end by itself after a quit (N-WP28).
+const EXIT_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Set by whichever of the two exit paths gets there first, so the work is done once.
+static EXITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// What ends with the application, in order: the server, the link worker, a write the
+/// arrangement still owes, and the terminals. Once, whichever path calls it first.
+fn exit_work(app: &AppHandle) {
+    if EXITING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    // The child server goes before this process does. On Windows the job object in
+    // `server.rs` would take it anyway, but a shell that relied on that would be relying on
+    // a safety net for its ordinary path.
+    stop_server(app);
+    // N-WP26s: the link worker stops before the terminals it reads go.
+    links::shut_down(app);
+    // N-WP28: the arrangement as it was last proposed, should a write have failed. The
+    // terminals ending below change nothing in it.
+    remember::flush(app);
+    // The terminals too, and for the same reason.
+    panes::shut_down(app);
 }
 
 /// Make the settings file agree with what Windows will actually do.
