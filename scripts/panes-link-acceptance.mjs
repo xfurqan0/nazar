@@ -64,6 +64,7 @@ import {
   refused,
   setClientSize,
   sleep,
+  switchShown,
   waitForPage,
 } from './panes-driver.mjs';
 
@@ -385,7 +386,8 @@ async function main() {
   canvas = await waitForPage(app, isCanvas);
   await waitForLive(app, canvas);
 
-  // The module on, through the canvas's own switch.
+  // The module on, through the canvas's own switch — once the canvas has painted it.
+  check('the canvas paints the terminals switch', await switchShown(app, canvas));
   await click(app, canvas, '#panes-toggle');
   const panes = await waitForPage(app, isPanes, 20000);
   check('the switch creates the panes page', panes !== null);
@@ -657,6 +659,7 @@ async function releaseCheck() {
   check('release: the canvas loads', canvas !== null);
   if (canvas === null) return;
   await waitForLive(app, canvas);
+  check('release: the canvas paints the terminals switch', await switchShown(app, canvas));
   await click(app, canvas, '#panes-toggle');
   const panes = await waitForPage(app, isPanes, 20000);
   check('release: the switch creates the panes page', panes !== null);

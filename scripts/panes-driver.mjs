@@ -183,6 +183,29 @@ export async function waitForPage(app, test, timeout = 60000) {
   return null;
 }
 
+/**
+ * Wait until the canvas has painted its terminals switch, and answer whether it did.
+ *
+ * The switch is hidden until the shell has answered `get_panes`, and the canvas drops a
+ * click that comes before that answer. No person can click a hidden switch; a script can,
+ * and then the panes page never comes. N-WP28 looped N-WP27's first step, which clicked as
+ * soon as the canvas was live: 8 of 20 release runs and 7 of 20 debug runs failed, every
+ * one of them with the switch still hidden at the click, and every pass with it shown;
+ * waiting for it first, 40 of 40 passed. The switch was painted 0–64 ms after the canvas
+ * went live.
+ */
+export async function switchShown(app, canvas, timeout = 20000) {
+  const started = Date.now();
+  while (Date.now() - started < timeout) {
+    try {
+      const shown = await evaluate(app.cdp, canvas.session, `document.getElementById('panes-group')?.hidden === false`);
+      if (shown === true) return true;
+    } catch {}
+    await sleep(50);
+  }
+  return false;
+}
+
 export const isCanvas = (url) => /^http:\/\/127\.0\.0\.1:\d+\//u.test(url);
 export const isPanes = (url) => /^https?:\/\/tauri\.localhost\/panes\.html/u.test(url);
 
