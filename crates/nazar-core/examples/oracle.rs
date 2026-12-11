@@ -128,9 +128,15 @@ fn run(case: &Value) -> Result<Value, String> {
         >(
             case, "ids"
         )?))),
+        // Lane A: Claude live sessions and history (`oracle_parts/lane_a.rs`).
+        op if lane_a::OPS.contains(&op) => lane_a::run(op, case)?,
         other => return Err(format!("unknown op {other}")),
     })
 }
+
+// Lane A.
+#[path = "oracle_parts/lane_a.rs"]
+mod lane_a;
 
 fn main() -> io::Result<()> {
     let stdin = io::stdin();

@@ -27,6 +27,9 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+// Lane A: Claude live sessions and history.
+import { canonical, laneA } from './core-differential-lane-a.mjs';
+
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const load = (relative) => import(pathToFileURL(path.join(root, relative)).href);
 
@@ -726,6 +729,11 @@ const OPS = {
   },
 };
 
+// Lane A: its ops join the table; its generated directories go when the run does.
+const laneAOps = laneA({ int, pick, chance, maybe, run, anyText, around, number, count, anyStamp, STAMP_SUPPORTED, core, snapshot });
+Object.assign(OPS, laneAOps.ops);
+process.on('exit', () => laneAOps.cleanup());
+
 /** Lone surrogates become U+FFFD, the crate's representation rule. */
 function wellFormed(value, mark) {
   if (typeof value === 'string') {
@@ -756,15 +764,29 @@ for (const [op, spec] of Object.entries(OPS)) {
  * unit's *value* — the slug hash does — and the cases that need the second answer are
  * counted in their own column rather than hidden.
  */
-const answer = (spec, c) => {
+const shape = (spec, out) => {
   const mark = { changed: false };
-  const fixed = wellFormed(spec.ts(c), mark);
-  return { value: spec.wire ? JSON.stringify(fixed) : fixed, lone: mark.changed };
+  const fixed = wellFormed(out, mark);
+  let value = spec.wire ? JSON.stringify(fixed) : fixed;
+  // Lane A: `mixed` is exact wire text plus values compared with keys sorted.
+  if (spec.mixed) value = { wire: JSON.stringify(fixed.wire), meta: canonical(fixed.meta) };
+  else if (spec.canonical) value = canonical(fixed);
+  return { value, lone: mark.changed };
 };
+const answer = (spec, c) => shape(spec, spec.ts(c));
+/** How the Rust answer is laid out before it is compared (lane A's sorted keys). */
+const normalize = (spec, out) =>
+  spec.mixed ? { wire: out?.wire, meta: canonical(out?.meta) } : spec.canonical ? canonical(out) : out;
+await laneAOps.settle(cases);
 let stampsInside = 0;
 let stampsInsideValid = 0;
 const expected = cases.map((c) => {
   const spec = OPS[c.op];
+  // Lane A: a case the port answers differently by design is compared with that answer.
+  if (spec.decide !== undefined) {
+    const decided = spec.decide(c, spec.ts(c));
+    if (decided !== undefined) return { ...shape(spec, decided), decided: true };
+  }
   const raw = answer(spec, c);
   // A time stamp outside the documented boundary must be refused, whatever V8 says; the
   // ones V8 would have read are counted, so the boundary's cost is visible.
@@ -809,15 +831,16 @@ if (answers.length !== cases.length) {
 const tally = new Map();
 const differences = [];
 cases.forEach((c, index) => {
-  const row = tally.get(c.op) ?? { cases: 0, same: 0, ruled: 0, lone: 0, refused: 0, different: 0 };
+  const row = tally.get(c.op) ?? { cases: 0, same: 0, ruled: 0, lone: 0, refused: 0, different: 0, decided: 0 };
   tally.set(c.op, row);
   row.cases += 1;
   const want = expected[index];
   const got = answers[index];
   if (want.lone) row.lone += 1;
   if (want.refused) row.refused += 1;
+  if (want.decided) row.decided += 1;
   const matches = (value) =>
-    got.error === undefined && JSON.stringify(got.out) === JSON.stringify(value);
+    got.error === undefined && JSON.stringify(normalize(OPS[c.op], got.out)) === JSON.stringify(value);
   if (matches(want.value)) {
     row.same += 1;
   } else if (want.ruled !== undefined && matches(want.ruled)) {
@@ -862,11 +885,20 @@ process.stdout.write(
 process.stdout.write(
   `\n${total} cases: ${total - totalDifferent - totalRuled} identical, ${totalRuled} identical once the input's lone surrogates are U+FFFD (the slug hash), ${totalDifferent} different. ${totalLone} TypeScript outputs carried a lone surrogate and were compared as U+FFFD.\n`,
 );
+// Lane A: cases answered by a documented decision rather than by equality.
+const decided = [...tally].filter(([, row]) => row.decided > 0);
+if (decided.length > 0) {
+  process.stdout.write(
+    `\nDecided by design (a pid no process can have is refused, crates/nazar-core/src/session_file.rs), compared with that answer and counted as same: ${decided.map(([op, row]) => `${op} ${row.decided}`).join(', ')}.\n`,
+  );
+}
+// The generated directories live under the temporary directory; their path is not shown.
+const tmp = JSON.stringify(laneAOps.root).slice(1, -1);
 const shown = new Map();
 for (const difference of differences) {
   const already = shown.get(difference.op) ?? 0;
   if (already >= 2) continue;
   shown.set(difference.op, already + 1);
-  process.stdout.write(`\n#${difference.index} ${difference.op}\n  case: ${JSON.stringify(difference.case).slice(0, 600)}\n  ts:   ${JSON.stringify(difference.typescript).slice(0, 600)}\n  rust: ${JSON.stringify(difference.rust).slice(0, 600)}\n`);
+  process.stdout.write(`\n#${difference.index} ${difference.op}\n  case: ${JSON.stringify(difference.case).replaceAll(tmp, '<tmp>').slice(0, 600)}\n  ts:   ${JSON.stringify(difference.typescript).slice(0, 600)}\n  rust: ${JSON.stringify(difference.rust).slice(0, 600)}\n`);
 }
 process.exit(totalDifferent === 0 ? 0 : 1);
