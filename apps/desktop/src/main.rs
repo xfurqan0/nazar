@@ -282,6 +282,8 @@ fn main() {
             // in `server.rs` would take it anyway, but a shell that relied on that would
             // be relying on a safety net for its ordinary path.
             stop_server(app);
+            // N-WP26s: the link worker stops before the terminals it reads go.
+            links::shut_down(app);
             // The terminals too, and for the same reason.
             panes::shut_down(app);
         }

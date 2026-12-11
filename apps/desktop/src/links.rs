@@ -73,6 +73,8 @@ struct Inner {
     dirty: bool,
     /// Whether the worker thread exists.
     worker: bool,
+    /// N-WP26s: the shell is quitting; the worker ends and none is started again.
+    stopping: bool,
     /// The last pane the canvas asked to be shown, for the panes page.
     reveal: Option<Reveal>,
     serial: u64,
@@ -155,6 +157,11 @@ fn module_on(app: &AppHandle) -> bool {
         .is_some_and(|switches| switches.runtime().enabled)
 }
 
+/// N-WP26s: the most sessions a list may carry before it is refused outright rather than
+/// cut. `read_sessions` keeps at most `MAX_SESSIONS`; a list several times longer is not a
+/// canvas's, and is not walked.
+const MAX_SESSIONS_SENT: usize = 4 * nazar_shell::link::MAX_SESSIONS;
+
 /* ------------------------------------------------------------------ *
  * The canvas's two commands
  * ------------------------------------------------------------------ */
@@ -167,6 +174,12 @@ pub fn set_sessions(
     sessions: Vec<SessionIn>,
 ) -> Result<(), String> {
     switches::from_canvas(&webview)?;
+    if sessions.len() > MAX_SESSIONS_SENT {
+        return Err(format!(
+            "{} sessions is more than a canvas sends",
+            sessions.len()
+        ));
+    }
     let kept = read_sessions(sessions.into_iter().map(SessionIn::raw));
     let linker = app.state::<Linker>();
     {
@@ -197,11 +210,16 @@ pub async fn show_in_panes(
         linked: false,
         view_changed: false,
     };
-    if !module_on(&app) {
+    if !module_on(&app) || session.chars().count() > nazar_shell::link::MAX_ID {
         return Ok(missed);
     }
-    // The answer is the machine's now, not the last pass's.
-    recompute(&app);
+    // The answer is the machine's now, not the last pass's. N-WP26s: a pass takes a process
+    // snapshot and can look at folders, so it runs on a blocking thread, not on the threads
+    // every terminal's commands share.
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || recompute(&handle))
+        .await
+        .map_err(|error| error.to_string())?;
     let linker = app.state::<Linker>();
     let terminal = {
         let inner = linker
@@ -283,7 +301,7 @@ pub fn poke(app: &AppHandle) {
         return;
     };
     inner.dirty = true;
-    if !inner.worker && module_on(app) {
+    if !inner.worker && !inner.stopping && module_on(app) {
         let handle = app.clone();
         inner.worker = std::thread::Builder::new()
             .name("nazar-links".into())
@@ -305,6 +323,18 @@ pub fn forget(app: &AppHandle) {
     }
 }
 
+/// N-WP26s: the shell is quitting. The worker wakes, sees it and ends, and is never started
+/// again; a pass already running finishes on its own copy of the inputs and holds no lock
+/// the window's thread waits on.
+pub fn shut_down(app: &AppHandle) {
+    if let Some(linker) = app.try_state::<Linker>() {
+        if let Ok(mut inner) = linker.inner.lock() {
+            inner.stopping = true;
+        }
+        linker.wake.notify_all();
+    }
+}
+
 /// Whether the slow timer should run: the module on, a pane open, a session known.
 fn timer_wanted(app: &AppHandle, inner: &Inner) -> bool {
     !inner.sessions.is_empty()
@@ -321,7 +351,7 @@ fn work(app: &AppHandle) {
             let Ok(mut inner) = linker.inner.lock() else {
                 return;
             };
-            while !inner.dirty {
+            while !inner.dirty && !inner.stopping {
                 if timer_wanted(app, &inner) {
                     let Ok((next, waited)) = linker.wake.wait_timeout(inner, RECHECK) else {
                         return;
@@ -336,6 +366,10 @@ fn work(app: &AppHandle) {
                         Err(_) => return,
                     };
                 }
+            }
+            if inner.stopping {
+                inner.worker = false;
+                return;
             }
             inner.dirty = false;
         }
