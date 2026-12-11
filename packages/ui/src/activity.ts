@@ -34,7 +34,7 @@
  * rule, it is a hope.
  */
 
-import { t } from './i18n.js';
+import { t } from './strings.js';
 
 /** Every answer the canvas can draw. Exactly one applies to a node. */
 export const ACTIVITIES = ['working', 'waiting', 'idle', 'done', 'unknown'] as const;

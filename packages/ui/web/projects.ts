@@ -31,7 +31,7 @@
  * for "not counted" would be a measurement nobody made
  * (docs/pinned-internal-formats.md, rule 3). One button asks for it.
  */
-import { t, tCount } from '../src/i18n.ts';
+import { t, tCount } from '../src/strings.ts';
 import { clear, html, setClass, setText } from './dom.ts';
 import { createSwitch, paintSwitch } from './settings.ts';
 

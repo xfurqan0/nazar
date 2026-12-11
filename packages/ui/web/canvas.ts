@@ -52,7 +52,7 @@ import {
 import { severityClass, severityForPercent } from '../src/quota-strip.ts';
 import { formatStamp, shortSessionId } from '../src/history-view.ts';
 import { hiddenLabel } from '../src/hidden.ts';
-import { t, tCount } from '../src/i18n.ts';
+import { t, tCount } from '../src/strings.ts';
 import type {
   Box,
   CardBox,

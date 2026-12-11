@@ -6,9 +6,9 @@
     <meta name="color-scheme" content="light dark" />
     <meta name="referrer" content="no-referrer" />
     <!--
-      N-WP15: the tagline moved off the bar and onto the tab, and `web/lang.ts`
-      writes it — the markup carries the product's name and no sentence, which
-      is the N-WP13 rule and the reason the tab title is translated at all.
+      N-WP15: the tagline moved off the bar and onto the tab, and
+      `web/static-text.ts` writes it — the markup carries the product's name and
+      no sentence: every word is in `packages/ui/strings.json`.
     -->
     <title>Nazar</title>
     <link rel="icon" href="assets/nazar.svg" type="image/svg+xml" />
@@ -588,16 +588,6 @@
               <p class="nz-about__line" data-nz-t="settings.soundNote"></p>
             </section>
 
-            <!--
-              N-WP13 fills this and unhides it. It is written out now rather than
-              later so the panel it belongs to was designed with it in place;
-              a section with nothing in it would be a control that lies.
-            -->
-            <section id="language-group" class="nz-sidebar__group">
-              <h2 class="nz-sidebar__heading" data-nz-t="settings.language"></h2>
-              <div id="language" class="nz-language" role="group" data-nz-label="settings.language"></div>
-              <p class="nz-about__line" data-nz-t="settings.languageNote"></p>
-            </section>
 
             <!--
               Where the numbers behind the bead come from, in words. An absent

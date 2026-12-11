@@ -209,16 +209,6 @@ export class UsagePanel {
     return this.open;
   }
 
-  /**
-   * Rewrite the words this panel wrote once, in the language now in force.
-   *
-   * The explanation is the only string set in the constructor; everything else
-   * goes through `render`, which the language switch calls straight after.
-   */
-  retranslate(): void {
-    setText(this.options.explainer, usageExplainer());
-  }
-
   /** True while there is a source to draw at all. */
   get hasSource(): boolean {
     return this.available;

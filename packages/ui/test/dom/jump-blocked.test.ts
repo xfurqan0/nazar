@@ -9,8 +9,7 @@
  * something — their terminal's own window switcher.
  *
  * So the shell now names the display server (`apps/desktop/src/jump.rs`), the canvas
- * turns that one word into a key, and the key picks a sentence out of the catalogues
- * like every other sentence on the page. This drives the mapping and reads the sentences
+ * turns that one word into a key, and the key picks a sentence out of `strings.json` This drives the mapping and reads the sentences
  * it lands on: the two session types must not get the same one, and neither may be the
  * generic sentence the mapping is there to replace.
  *
@@ -21,8 +20,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { LOCALES, setLocale, t } from '../../src/i18n.ts';
-import { catalogs } from '../catalogs.ts';
+import { t } from '../../src/strings.ts';
+import { strings } from '../install-strings.ts';
 import { jumpBlockedKey } from '../../web/shell.ts';
 
 test('the two Linux session types are refused in different words', () => {
@@ -56,32 +55,13 @@ test('a shell with nothing to add gets no sentence at all', () => {
   assert.equal(jumpBlockedKey('mir'), undefined);
 });
 
-test('both sentences are in all six catalogues, and the page reads the right one', () => {
-  /*
-   * Read out of the catalogues rather than through `t`, which falls back to English
-   * rather than to a gap: a language missing both keys would answer in English and pass
-   * a test that only asked whether a sentence came back.
-   */
-  for (const locale of LOCALES) {
-    const catalog = catalogs[locale];
-    for (const key of ['about.jump.wayland', 'about.jump.x11']) {
-      const sentence = catalog[key];
-      assert.ok(sentence !== undefined && sentence.length > 0, `${locale} has no ${key}`);
-    }
-    assert.notEqual(
-      catalog['about.jump.wayland'],
-      catalog['about.jump.x11'],
-      `${locale} says the same thing for both`,
-    );
+test('both sentences are in the strings file, and they differ', () => {
+  // Read out of the file rather than through `t`, which answers with the key itself
+  // for a key nobody wrote: a missing sentence must fail here, not pass as a key.
+  for (const key of ['about.jump.wayland', 'about.jump.x11']) {
+    const sentence = strings[key];
+    assert.ok(sentence !== undefined && sentence.length > 0, `no ${key}`);
+    assert.equal(t(key), sentence);
   }
-
-  // And the lookup the canvas actually makes lands in the language in force, because the
-  // refusal is a sentence like any other and a Turkish canvas must not answer in English.
-  setLocale('tr');
-  try {
-    assert.equal(t(jumpBlockedKey('wayland')!), catalogs.tr['about.jump.wayland']);
-    assert.notEqual(t(jumpBlockedKey('wayland')!), catalogs.en['about.jump.wayland']);
-  } finally {
-    setLocale('en');
-  }
+  assert.notEqual(strings['about.jump.wayland'], strings['about.jump.x11']);
 });

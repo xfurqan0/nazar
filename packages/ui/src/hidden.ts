@@ -22,7 +22,7 @@
  *    set of ids; what comes out is a session and a count.
  */
 import type { Agent, AgentNode, SessionView } from '@nazar/core';
-import { tCount } from './i18n.js';
+import { tCount } from './strings.js';
 
 /** Every finished subagent in a session, by id. What *Clear finished* takes. */
 export function finishedAgentIds(session: {

@@ -17,7 +17,7 @@
  * this origin because `apps/desktop/capabilities/canvas.json` names the loopback address;
  * that file is where the reasoning about *why* a remote origin gets IPC at all lives.
  */
-import { t } from '../src/i18n.ts';
+import { t } from '../src/strings.ts';
 import type { ShellSession } from '../src/pane-link.ts';
 
 /** What *show this pane* did. Mirrors `Shown` in `apps/desktop/src/links.rs`. */

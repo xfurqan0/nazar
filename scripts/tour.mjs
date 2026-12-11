@@ -43,7 +43,7 @@
  *
  * The clock is pinned to {@link CLOCK}, the same instant every screenshot is
  * taken at, so the history stamps and the ages on the cards are the ones the
- * pictures show. The timezone is UTC and the language is `?lang=en`, for the
+ * pictures show. The timezone is UTC and ICU's locale `en-US`, for the
  * reason `screenshots.mjs` gives at length: a recording must not be a video of
  * the desktop that took it.
  *
@@ -91,7 +91,7 @@ const UI_DIR = path.join(REPO, 'packages', 'ui', 'dist', 'web');
 const VIEW = { width: 1280, height: 800 };
 
 /** Everything after `?`. Dark, the default palette, English, and the demo canvas. */
-const QUERY = 'demo=1&theme=dark&palette=nazar&lang=en';
+const QUERY = 'demo=1&theme=dark&palette=nazar';
 
 /* ------------------------------------------------------------------ *
  * The tour

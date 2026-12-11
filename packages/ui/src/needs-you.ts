@@ -39,7 +39,7 @@ import type { ActivitySessionStatus } from './activity.js';
 import { isWaiting, sessionActivity } from './activity.js';
 import type { TokenLike } from './format.js';
 import { basename, formatAge, formatCount, formatCostUsd, formatDuration, hostLabel, orUnknown, unknownWord } from './format.js';
-import { t, tCount } from './i18n.js';
+import { t, tCount } from './strings.js';
 
 /**
  * How long a finished session stays in the second cluster.

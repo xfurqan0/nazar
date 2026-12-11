@@ -36,7 +36,7 @@ import {
   remaining,
 } from '../src/notes.ts';
 import type { Viewport } from '../src/layout.ts';
-import { t } from '../src/i18n.ts';
+import { t } from '../src/strings.ts';
 import { clear, html, setAttr, setClass, setText } from './dom.ts';
 
 interface NoteEls {

@@ -50,11 +50,9 @@
  * 2. **The timezone.** `formatStamp` is hand-rolled but uses
  *    `getHours()`/`getDate()`, so the history stamps move with the machine's
  *    timezone; `Emulation.setTimezoneOverride` pins it to UTC.
- * 3. **The language.** `resolveLocale` falls back to `navigator.languages`, so
- *    the first run of this file produced a canvas, a drawer and a context menu
- *    in Turkish. `?lang=en` is appended unless a scenario asked for a language
- *    of its own — for the same reason `theme` is written out on every row: a
- *    screenshot must not be a picture of the desktop that took it.
+ * 3. **The locale.** `Emulation.setLocaleOverride` pins ICU to `en-US`. The page is
+ *    English only, so there is no language to pin; this keeps anything ICU formats
+ *    from being a picture of the desktop that took it.
  * 4. **Animation.** {@link FREEZE} pauses every running animation at
  *    `currentTime = 0`, which for the waiting ring's `nz-pulse` is its most
  *    visible frame and for anything added later is that animation's own start.
@@ -158,7 +156,7 @@ export const CLOCK = Date.UTC(2026, 8, 8, 12, 0, 0);
  *   for keeping it next to the row rather than in a table somewhere else.
  * - `query` is everything after `?`. Reach for a URL parameter before reaching
  *   for `steps`: `app.ts` deliberately carries `sidebar`, `collapse`, `notes`,
- *   `projects`, `history`, `quota`, `usage`, `theme`, `palette` and `lang` as
+ *   `projects`, `history`, `quota`, `usage`, `theme` and `palette` as
  *   parameters *because* screenshots need them, and a URL cannot go out of
  *   step with itself the way a sequence of clicks can.
  * - `steps` drive the states that have no parameter — the settings panel, the
@@ -509,7 +507,7 @@ const SCENARIOS = [
    * shipped after WP5 with nothing to show for it, which is exactly how
    * the last set went stale. Eight of the ten were placed in the README by
    * N-WP22, and the last two — `n-wp13` and `n-wp18` — by the release
-   * package, each with the hand-written sentence an image costs here.
+   * package (`n-wp13` showed the language picker and went with it), each with the hand-written sentence an image costs here.
    *
    * Placing all ten is also what took the README to twenty-three inline
    * pictures, which turned out to be a contact sheet rather than an
@@ -545,26 +543,13 @@ const SCENARIOS = [
   },
   {
     name: 'n-wp12-settings-dark',
-    what: 'The settings panel in the drawer’s own place: Appearance, Behaviour, Language, Usage, About',
+    what: 'The settings panel in the drawer’s own place: Appearance, Behaviour, Usage, About',
     where: 'The gallery in docs/screenshots/README.md, "The sidebar and the settings panel" (left the README with the tour)',
     query: 'demo=1&theme=dark&sidebar=1&quota=limits',
     width: 1560,
     height: 980,
     scale: 1,
     steps: [{ click: '#settings-toggle' }],
-  },
-  {
-    name: 'n-wp13-language-tr-dark',
-    what: 'The whole canvas in Turkish, with the settings panel scrolled to the six-language picker',
-    where: 'The gallery in docs/screenshots/README.md, "The sidebar and the settings panel" (left the README with the tour)',
-    query: 'demo=1&theme=dark&sidebar=1&lang=tr',
-    width: 1560,
-    height: 980,
-    scale: 1,
-    // Language is the fifth section of a panel that scrolls, so opening the
-    // panel is not the same as showing the picker: without this the shot was
-    // a Turkish canvas beside Appearance, which is a picture of the theme.
-    steps: [{ click: '#settings-toggle' }, { scroll: '[data-nz-t="settings.language"]' }],
   },
   {
     name: 'n-wp15a-task-text-dark',
@@ -1136,20 +1121,7 @@ async function shoot(cdp, scenario, origin) {
     await cdp.send('Emulation.setLocaleOverride', { locale: 'en-US' }, sessionId);
     await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: PREAMBLE }, sessionId);
 
-    /*
-     * The language is pinned for the same reason the theme is.
-     *
-     * `resolveLocale` falls back to `navigator.languages`, and
-     * `Emulation.setLocaleOverride` moves ICU without moving that — so on a
-     * Turkish desktop the first run of this file produced a canvas, a drawer
-     * and a context menu in Turkish, which is a picture of *this machine*
-     * rather than of the program. `lang=en` is appended unless the scenario
-     * asked for a language of its own, which is how the six-language shot
-     * keeps its `lang=tr`.
-     */
-    const query = /(^|&)lang=/.test(scenario.query)
-      ? scenario.query
-      : `${scenario.query}&lang=en`;
+    const query = scenario.query;
 
     const loaded = cdp.once('Page.loadEventFired', sessionId, 20000);
     await cdp.send('Page.navigate', { url: `${origin}/?${query}` }, sessionId);

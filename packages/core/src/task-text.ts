@@ -104,8 +104,8 @@ function isBreak(code: number): boolean {
  *
  * The bidirectional overrides are why this is not simply "control characters".
  * A right-to-left override in a task line reverses the text that follows it, on
- * a page that has no direction handling at all — `i18n.ts` ships six
- * left-to-right languages and sets no `dir` — so a card could be made to
+ * a page that has no direction handling at all — it is English, left to right,
+ * and sets no `dir` — so a card could be made to
  * display a sentence backwards, or to display one sentence while holding
  * another.
  */

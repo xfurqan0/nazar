@@ -23,7 +23,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import '../catalogs.ts';
+import '../install-strings.ts';
 import { FakeElement, root } from './double.ts';
 import type { History, HistoryListPage, HistorySummary } from '@nazar/core';
 import { HistoryPanel } from '../../web/history.ts';

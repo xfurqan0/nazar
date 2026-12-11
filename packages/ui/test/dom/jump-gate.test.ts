@@ -17,7 +17,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import '../catalogs.ts';
+import '../install-strings.ts';
 import { FakeElement, root } from './double.ts';
 import type { NeedsYouSession } from '../../src/needs-you.ts';
 import { EMPTY_TABS, ALL_TAB } from '../../src/workspace.ts';

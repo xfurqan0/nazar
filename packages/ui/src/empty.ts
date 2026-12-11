@@ -12,7 +12,7 @@
  * sends the same verdict (`StateSnapshot.empty`), and this turns it into the two
  * lines the page shows: **why**, and **the one thing to do next**. Split into a
  * pure function rather than written inline in the renderer so the mapping can be
- * driven directly — with a diagnosis, in each of the six languages — instead of
+ * driven directly — with a diagnosis — instead of
  * being asserted by reading the source of the render loop.
  *
  * The notes are deliberately a separate list. Neither `claude agents` being
@@ -23,7 +23,7 @@
  */
 import type { EmptyDiagnosis } from '@nazar/core';
 
-import { t } from './i18n.js';
+import { t } from './strings.js';
 
 /** The lines an explained empty canvas shows, in the language now in force. */
 export interface EmptyStateLines {

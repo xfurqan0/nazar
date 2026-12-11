@@ -31,7 +31,7 @@ import {
   withColour,
   withoutColour,
 } from '../src/colours.ts';
-import { t } from '../src/i18n.ts';
+import { t } from '../src/strings.ts';
 import type { StateKey } from '../src/theme.ts';
 import { html, setClass, setText } from './dom.ts';
 
@@ -111,24 +111,6 @@ export class ColourSettings {
       this.refresh();
     });
     options.root.append(this.resetAll);
-  }
-
-  /**
-   * Rewrite the five labels and the reset buttons after a language change.
-   *
-   * The swatches, the ratios and the tooltips are all written by
-   * {@link ColourSettings.refresh}, which the caller runs straight after — so
-   * this only has to do the strings `refresh` does not touch.
-   */
-  retranslate(): void {
-    for (const key of COLOUR_KEYS) {
-      const els = this.rows.get(key);
-      if (els === undefined) continue;
-      setText(els.label, colourLabel(key));
-      setText(els.reset, t('settings.reset'));
-      els.reset.title = t('settings.resetOne', { state: colourLabel(key) });
-      els.reset.setAttribute('aria-label', t('settings.resetOne', { state: colourLabel(key) }));
-    }
   }
 
   /** The overrides as they stand. */

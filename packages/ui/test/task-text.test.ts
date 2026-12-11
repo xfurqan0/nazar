@@ -11,15 +11,14 @@
  */
 import assert from 'node:assert/strict';
 
-import '../test/catalogs.ts';
+import '../test/install-strings.ts';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { catalogs } from '../test/catalogs.ts';
+import { strings } from '../test/install-strings.ts';
 import { DEMO_AGENT_LABELS, DEMO_BRIEFS, DEMO_TASKS, makeDemoState } from '../src/demo.ts';
-import { LOCALES } from '../src/i18n.ts';
 import {
   TASK_TEXT_KEY,
   readTaskText,
@@ -345,9 +344,8 @@ test('the demo is the same canvas on every run, tasks included', () => {
  * The words
  * ------------------------------------------------------------------ */
 
-test('the new strings are in all six catalogues', () => {
-  // `i18n.test.ts` already asserts key parity across the six files; this names
-  // the keys, so deleting one from all six at once still fails here.
+test('the new strings are in the strings file', () => {
+  // Named here, so deleting one still fails.
   const keys = [
     'settings.taskText',
     'settings.taskTextNote',
@@ -357,20 +355,14 @@ test('the new strings are in all six catalogues', () => {
     'menu.copyLink',
     'hint.recordingFailed',
   ];
-  for (const locale of LOCALES) {
-    for (const key of keys) {
-      const value = catalogs[locale][key];
-      assert.ok(
-        typeof value === 'string' && value.trim().length > 0,
-        `${locale} is missing ${key}`,
-      );
-    }
+  for (const key of keys) {
+    const value = strings[key];
+    assert.ok(typeof value === 'string' && value.trim().length > 0, `missing ${key}`);
   }
 
   // The note is the whole privacy contract in one line, and it has to say all
-  // three parts of it in every language, or somebody switches on a feature
-  // whose terms they were only told in English.
-  assert.match(catalogs.en['settings.taskTextNote'] ?? '', /transcript/i);
-  assert.match(catalogs.en['settings.taskTextNote'] ?? '', /disk/i);
-  assert.match(catalogs.en['settings.taskTextNote'] ?? '', /browser/i);
+  // three parts of it.
+  assert.match(strings['settings.taskTextNote'] ?? '', /transcript/i);
+  assert.match(strings['settings.taskTextNote'] ?? '', /disk/i);
+  assert.match(strings['settings.taskTextNote'] ?? '', /browser/i);
 });

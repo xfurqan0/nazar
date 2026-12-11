@@ -139,7 +139,7 @@
 //! where it would be. [`blocker`] reads which of the two this session is running on out of
 //! `XDG_SESSION_TYPE` and `WAYLAND_DISPLAY`, [`display_server`] holds the rules, and the
 //! word travels to the canvas as one field of `ShellInfo` so the sentence a user reads
-//! comes out of the locale catalogues rather than out of here.
+//! comes out of the canvas's `strings.json` rather than out of here.
 //!
 //! # The Windows foreground rules
 //!
@@ -1514,8 +1514,8 @@ mod platform {
     /// the design and not an omission — so the sentence says what the user can do instead.
     /// X11 keeps the promise, because there the port is real work nobody has done.
     ///
-    /// English, like every other [`JumpOutcome::message`]: the canvas translates the
-    /// refusal it paints from its own catalogues (`about.jump.wayland`,
+    /// Like every other [`JumpOutcome::message`], the canvas paints its own words for
+    /// the refusal, from `strings.json` (`about.jump.wayland`,
     /// `about.jump.x11`), and this string is what an `IPC` caller sees.
     fn sentence(blocker: Option<&str>) -> &'static str {
         match blocker {

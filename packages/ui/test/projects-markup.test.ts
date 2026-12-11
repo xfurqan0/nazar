@@ -11,7 +11,7 @@
  */
 import assert from 'node:assert/strict';
 
-import '../test/catalogs.ts';
+import '../test/install-strings.ts';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
@@ -41,8 +41,8 @@ test('the page carries the three controls WP4g and N-WP11 wire up', () => {
   }
   // N-WP11 renamed the section, because "project" was a word for a thing the
   // user never made — a folder tab is what it always was.
-  // N-WP13 emptied the headings and gave them keys; the words are in the six
-  // catalogues, and `i18n.test.ts` is what checks they are all there.
+  // N-WP13 emptied the headings and gave them keys; the words are in
+  // `strings.json`, and `strings.test.ts` is what checks they are all there.
   assert.ok(html.includes('data-nz-t="sidebar.folderTabs"'));
   assert.ok(html.includes('data-nz-t="sidebar.sessions"'));
 });

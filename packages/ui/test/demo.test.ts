@@ -10,7 +10,7 @@
  */
 import assert from 'node:assert/strict';
 
-import '../test/catalogs.ts';
+import '../test/install-strings.ts';
 import test from 'node:test';
 
 import { agentActivity, isWaiting, sessionActivity } from '../src/activity.ts';

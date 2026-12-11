@@ -15,7 +15,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import './catalogs.ts';
+import './install-strings.ts';
 import type { NeedsYouSession, NeedsYouState } from '../src/needs-you.js';
 import {
   FINISHED_WINDOW_MS,

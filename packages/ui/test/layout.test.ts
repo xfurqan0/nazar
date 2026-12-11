@@ -14,7 +14,7 @@
  */
 import assert from 'node:assert/strict';
 
-import '../test/catalogs.ts';
+import '../test/install-strings.ts';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';

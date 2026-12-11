@@ -16,7 +16,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import '../catalogs.ts';
+import '../install-strings.ts';
 import { FakeElement, root } from './double.ts';
 import type { SessionView } from '@nazar/core';
 import { CARD, CanvasRenderer, TREE_SPEC } from '../../web/canvas.ts';

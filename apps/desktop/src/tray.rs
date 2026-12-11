@@ -17,7 +17,6 @@ use tauri::AppHandle;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
-use crate::i18n;
 use crate::icon;
 
 /// Identifier of the one tray icon this application owns.
@@ -29,11 +28,9 @@ const MENU_QUIT: &str = "nazar-quit";
 
 /// Create the tray icon, its menu and its mouse bindings.
 pub fn install(app: &AppHandle) -> tauri::Result<()> {
-    // N-WP13: the four words here come from `packages/ui/locales/<lang>.json`, the same
-    // files the canvas bundles. The language is the machine's, not the canvas's — the
-    // menu is built before any page exists, and the page's choice lives in its own
-    // `localStorage`. See `i18n.rs` for why that trade was taken.
-    let strings = i18n::catalog(&i18n::resolve(i18n::system_language().as_deref()));
+    // The four words here come from `packages/ui/strings.json`, the file the canvas
+    // bundles (`strings.rs`).
+    let strings = crate::strings::strings();
     let open = MenuItem::with_id(
         app,
         MENU_OPEN,

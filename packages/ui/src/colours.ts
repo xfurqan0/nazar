@@ -24,7 +24,7 @@
  *    anything else in storage is dropped on read. A stored document is a thing
  *    a user can hand-edit, so it is validated rather than trusted.
  */
-import { t } from './i18n.js';
+import { t } from './strings.js';
 import { HEX_COLOR, STATE_KEYS, contrastRatio, kebab, type StateKey } from './theme.js';
 import type { StorageLike } from './workspace.js';
 

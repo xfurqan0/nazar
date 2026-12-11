@@ -20,7 +20,7 @@
 //!
 //! **What the question names.** Every agent that would end: its provider and its card's
 //! name, or for an agent process no card is linked to, its provider alone. The sentences come
-//! from the canvas's locale files, in the machine's language like the tray's (`i18n.rs`).
+//! from the canvas's `strings.json`, like the tray's (`strings.rs`).
 //!
 //! **What a quit does when the page cannot ask** is `nazar_shell::quit`'s rule: a question
 //! not drawn within five seconds is called off and nothing ends; a second Quit within a
@@ -35,10 +35,10 @@ use nazar_shell::quit::{QuitGate, SHOW_WITHIN, Step};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, Webview};
 
-use crate::i18n::shell_catalog;
 use crate::panes::Terminals;
+use crate::strings::strings;
 
-/// A question for the panes page. Every sentence in it is already in the person's language.
+/// A question for the panes page, every sentence already written.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Question {
@@ -73,7 +73,7 @@ fn provider(provider: Provider) -> &'static str {
 
 /// One line per agent, in the order `would_end` found them.
 fn lines(ends: &[PaneAgents]) -> Vec<String> {
-    let strings = shell_catalog();
+    let strings = strings();
     ends.iter()
         .flat_map(|pane| pane.agents.iter())
         .map(|agent| match agent.name.as_deref() {
@@ -93,7 +93,7 @@ fn lines(ends: &[PaneAgents]) -> Vec<String> {
 /// The question closing `panes` panes asks, naming what would end.
 #[must_use]
 pub fn close_question(ends: &[PaneAgents], panes: usize) -> Question {
-    let strings = shell_catalog();
+    let strings = strings();
     Question {
         serial: 0,
         kind: "close",
@@ -109,7 +109,7 @@ pub fn close_question(ends: &[PaneAgents], panes: usize) -> Question {
 }
 
 fn quit_question(ends: &[PaneAgents], serial: u64) -> Question {
-    let strings = shell_catalog();
+    let strings = strings();
     Question {
         serial,
         kind: "quit",

@@ -25,7 +25,7 @@
  *    the number is honest, and its age is part of it.
  */
 import { formatDuration, unknownWord } from './format.js';
-import { t } from './i18n.js';
+import { t } from './strings.js';
 
 /** How alarming a percentage is. The thresholds are the theme's own. */
 export type Severity = 'ok' | 'warn' | 'critical' | 'unknown';
@@ -129,8 +129,7 @@ export function freshnessClass(freshness: Freshness): string {
 
 /** `claude` becomes `Claude`, and an unknown provider keeps its own name. */
 export function providerLabel(name: string): string {
-  // The two product names are never translated: a translated brand is the
-  // wrong brand, and `Claude` reads as `Claude` in all six.
+  // The two product names are written as themselves.
   if (name === 'claude') return 'Claude';
   if (name === 'codex') return 'Codex';
   if (name.length === 0) return t('word.unknown');

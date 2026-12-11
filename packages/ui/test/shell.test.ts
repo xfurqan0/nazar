@@ -16,7 +16,7 @@
  */
 import assert from 'node:assert/strict';
 
-import '../test/catalogs.ts';
+import '../test/install-strings.ts';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
@@ -32,7 +32,7 @@ const app = readFileSync(path.join(webDir, 'app.ts'), 'utf8');
 const settings = readFileSync(path.join(webDir, 'settings.ts'), 'utf8');
 const shell = readFileSync(path.join(webDir, 'shell.ts'), 'utf8');
 const tabbar = readFileSync(path.join(webDir, 'tabbar.ts'), 'utf8');
-const lang = readFileSync(path.join(webDir, 'lang.ts'), 'utf8');
+const lang = readFileSync(path.join(webDir, 'static-text.ts'), 'utf8');
 const mainRs = readFileSync(path.join(desktopDir, 'src', 'main.rs'), 'utf8');
 // N-WP26: the terminals module's three canvas commands live beside the state they change.
 const switchesRs = readFileSync(path.join(desktopDir, 'src', 'switches.rs'), 'utf8');
@@ -326,10 +326,10 @@ test('N-WP21: the canvas reads jumpSupported, and offers the jump only where it 
   assert.match(app, /shellAbout\.hidden = !jumpSupported && jumpBlocked === undefined;/);
 });
 
-test('N-WP-L7: a Linux shell says which no, and the sentence stays translatable', () => {
+test('N-WP-L7: a Linux shell says which no, and the sentence comes from strings.json', () => {
   /*
    * The behaviour — one word in, one sentence out — is driven in
-   * `test/dom/jump-blocked.test.ts`, and the sentences themselves are in the catalogues.
+   * `test/dom/jump-blocked.test.ts`, and the sentences themselves are in `strings.json`.
    * What cannot be driven is what the test above could not drive either: the wiring
    * inside `app.ts`'s one closure, plus the fact that four files have to agree on the
    * name of a field that crosses a language boundary.
@@ -347,8 +347,8 @@ test('N-WP-L7: a Linux shell says which no, and the sentence stays translatable'
     app,
     /jumpBlocked = jumpSupported \? undefined : jumpBlockedKey\(info\.jumpBlocker\);/,
   );
-  // 2. The key moves onto the element rather than the text into it, so a language change
-  //    redraws the replacement out of the new catalogue like the sentence it replaced.
+  // 2. The key moves onto the element rather than the text into it, so the sentence
+  //    comes out of `strings.json` like every other.
   assert.match(app, /setRichKey\(shellAbout, jumpBlocked\)/);
   assert.match(lang, /export function setRichKey\(element: Element, key: string\): void \{/);
   assert.match(lang, /element\.setAttribute\(RICH, key\);/);

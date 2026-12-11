@@ -5,7 +5,7 @@
 //! with the `boot_state` command because it may have loaded after the answer was known.
 //!
 //! The phases are strings rather than a Rust enum with a serde tag because the page keys a
-//! lookup table on them, and a string that arrives without a translation shows itself
+//! lookup table on them, and a string that arrives without an entry there shows itself
 //! instead of showing nothing.
 
 use serde::Serialize;

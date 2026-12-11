@@ -8,7 +8,7 @@ import test from 'node:test';
 import type { History, HistorySummary } from '@nazar/core';
 
 import { makeDemoHistory, DEMO_HISTORY_EPOCH, DEMO_HISTORY_IDS } from '../src/demo-history.ts';
-import '../test/catalogs.ts';
+import '../test/install-strings.ts';
 import { unknownWord } from '../src/format.ts';
 import {
   formatBytes,

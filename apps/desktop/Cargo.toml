@@ -88,10 +88,6 @@ windows-core = "0.61"
 version = "0.62"
 features = [
     "Win32_Foundation",
-    # N-WP13: `GetUserDefaultLocaleName`, which is how the tray menu learns which of the
-    # six languages this machine is set to. No new crate — the `windows` crate is one
-    # crate with feature-gated modules.
-    "Win32_Globalization",
     "Win32_Security",
     "Win32_System_Com",
     "Win32_System_Diagnostics_ToolHelp",

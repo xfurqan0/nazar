@@ -65,7 +65,7 @@ export interface PaneContext {
   readonly shown?: boolean;
   /** N-WP28: the quit question, while one is out. */
   readonly ask?: Question | null;
-  /** N-WP28: the words of the bar's Close all, in the machine's language. */
+  /** N-WP28: the words of the bar's Close all, from the shell. */
   readonly strings?: { readonly closeAll: string; readonly closeAllTitle: string };
 }
 

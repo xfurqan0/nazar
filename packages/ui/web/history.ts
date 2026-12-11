@@ -34,7 +34,7 @@
 import type { History, HistoryListPage, HistorySummary } from '@nazar/core';
 
 import { formatCount, formatDuration, orUnknown, unknownWord } from '../src/format.ts';
-import { t, tCount } from '../src/i18n.ts';
+import { t, tCount } from '../src/strings.ts';
 import {
   formatBytes,
   formatStamp,
@@ -221,7 +221,7 @@ export class HistoryPanel {
     this.root.append(header, this.statusNode, this.listNode, more);
     this.root.setAttribute('role', 'region');
     this.root.hidden = true;
-    this.retranslate();
+    this.writeLabels();
 
     this.root.addEventListener('keydown', (event) => {
       if (event.key !== 'Escape') return;
@@ -289,13 +289,10 @@ export class HistoryPanel {
   }
 
   /**
-   * Rewrite every word this view owns, in the language now in force.
-   *
-   * The listing itself is rebuilt by `render`, which is called when there is a
-   * page to redraw; the header and the region label are written once and have
-   * to be rewritten here.
+   * The header and the region label, written once; the listing itself is
+   * rebuilt by `render`.
    */
-  retranslate(): void {
+  private writeLabels(): void {
     setText(this.titleNode, t('history.title'));
     setText(this.closeButton, t('frozen.back'));
     this.closeButton.setAttribute('aria-label', t('history.closeLabel'));

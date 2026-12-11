@@ -713,7 +713,7 @@ pub struct PaneContext {
     strings: PageStrings,
 }
 
-/// The page's own words that come from the locale files (N-WP28).
+/// The page's own words that come from `strings.json` (N-WP28).
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PageStrings {
@@ -722,7 +722,7 @@ pub struct PageStrings {
 }
 
 fn page_strings() -> PageStrings {
-    let strings = crate::i18n::shell_catalog();
+    let strings = crate::strings::strings();
     PageStrings {
         close_all: strings.text("panes.closeAll"),
         close_all_title: strings.text("panes.closeAllTitle"),

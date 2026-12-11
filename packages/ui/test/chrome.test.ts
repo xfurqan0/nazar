@@ -9,7 +9,7 @@
  */
 import assert from 'node:assert/strict';
 
-import '../test/catalogs.ts';
+import '../test/install-strings.ts';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
@@ -570,12 +570,8 @@ test('every WP4f class the canvas sets has a rule that gives it a meaning', () =
 
 const settingsSrc = readFileSync(path.join(webDir, 'settings.ts'), 'utf8');
 
-/** One shipped catalogue, for the assertions that are about a sentence. */
-function catalog(locale: string): Record<string, string> {
-  return JSON.parse(
-    readFileSync(path.join(webDir, '..', 'locales', `${locale}.json`), 'utf8'),
-  ) as Record<string, string>;
-}
+/** The shipped words, for the assertions that are about a sentence. */
+const words = JSON.parse(readFileSync(path.join(webDir, '..', 'strings.json'), 'utf8')) as Record<string, string>;
 const projectsSrc = readFileSync(path.join(webDir, 'projects.ts'), 'utf8');
 
 /** The drawer's everyday view, from `#sidebar-main` to the settings panel. */
@@ -593,7 +589,7 @@ function settingsView(): string {
  *
  * N-WP13 emptied the elements and gave them a message key, so the assertion is
  * on the key rather than on the English word — which is the point: a heading
- * with a word still in it would fail the i18n sweep as well as this.
+ * with a word still in it would fail the strings sweep as well as this.
  */
 function headings(slice: string): string[] {
   return [...slice.matchAll(/<h2 class="nz-sidebar__heading" data-nz-t="([\w.]+)"/g)].map(
@@ -655,7 +651,6 @@ test('N-WP12: the panel carries every setting that left the drawer', () => {
   assert.deepEqual(headings(settingsView()), [
     'settings.appearance',
     'settings.behaviour',
-    'settings.language',
     'usage.title',
     'settings.about',
   ]);
@@ -673,34 +668,24 @@ test('N-WP12: the panel carries every setting that left the drawer', () => {
     assert.ok(panelMarkup.includes(`id="${id}"`), `#${id} is not in the settings panel`);
     assert.ok(app.includes(`'${id}'`) || projectsSrc.includes(`'${id}'`), `#${id} is unwired`);
   }
-  // N-WP13 filled the Language section and unhid it.
-  assert.ok(panelMarkup.includes('id="language"'));
-  assert.equal(/id="language-group"[^>]*hidden/.test(html), false);
+  // The application is English only: no Language section, and no picker anywhere.
+  assert.equal(html.includes('id="language"'), false);
+  assert.equal(html.includes('settings.language'), false);
   // The three-line paragraph that explained contrast ratios is one line now.
   assert.ok(panelMarkup.includes('data-nz-t="settings.coloursNote"'));
-  assert.match(catalog('en')['settings.coloursNote']!, /Below 3:1 contrast/);
+  assert.match(words['settings.coloursNote']!, /Below 3:1 contrast/);
 });
 
-test('N-WP13b: the language picker is handed a language and stores a language', () => {
-  /*
-   * `web/lang.ts` draws the six options; this is the half in `app.ts` — what
-   * the picker is handed, and what a click does with it. Every click now means
-   * the same thing, which is why no branch is left in the callback: a language,
-   * stored, painted, and the page written again in it.
-   */
-  assert.match(app, /let localeChoice: Locale = resolveLocale\(/);
-  assert.match(app, /fillLanguagePicker\(languageRoot, \(locale\) => \{/);
-  assert.match(app, /writeLocaleChoice\(localeStorage, locale\);/);
-  // Nothing stored still resolves through the machine's list, so the option the
-  // picker ticks on a first run is the language the machine asked for.
-  assert.match(app, /readLocaleChoice\(localeStorage\),\s*machineLanguages,/);
-  // And the choice is never compared against a word that is not a language.
-  assert.equal(app.includes("localeChoice === 'system'"), false);
-  assert.equal(/\bLocaleChoice\b/.test(app), false, 'the seventh choice still has a type');
+test('English only: no language is chosen, read or stored', () => {
+  // The picker, the machine's language guess and `?lang=` went with the five other
+  // languages; a choice an older version stored under `nazar.locale.v1` is never read.
+  for (const gone of ['fillLanguagePicker', 'resolveLocale', 'readLocaleChoice', 'writeLocaleChoice', 'navigator.languages', "params.get('lang')"]) {
+    assert.equal(app.includes(gone), false, `app.ts still has ${gone}`);
+  }
+  assert.ok(app.includes('installStrings(strings);'));
   // Light/dark keeps its own *system*: a different setting, and it stays.
   assert.ok(app.includes("{ value: 'system', key: 'settings.mode.system' }"));
 });
-
 test('N-WP12: Escape closes the panel before it closes the drawer', () => {
   // Registered in the *capture* phase on the drawer, so it runs before the
   // drawer's own Escape handler whichever was constructed first — and stops the
@@ -776,13 +761,12 @@ test('N-WP12: every class the drawer and the panel set has a rule', () => {
     '.nz-switch__label',
     '.nz-switch__track',
     ".nz-switch[aria-checked='true'] .nz-switch__track",
-    '.nz-language__option',
   ]) {
     assert.ok(css.includes(marker), `${marker} is set somewhere but styled nowhere`);
   }
   // The switch has to survive a palette change, so not one of its colours is
   // written as a literal.
-  const switchRules = css.slice(css.indexOf('.nz-switch {'), css.indexOf('.nz-language {'));
+  const switchRules = css.slice(css.indexOf('.nz-switch {'), css.indexOf('.nz-item {'));
   assert.equal(/#[0-9a-f]{3,8}\b/i.test(switchRules), false, 'a switch colour is hard-coded');
   assert.equal(/\brgba?\(/.test(switchRules), false, 'a switch colour is hard-coded');
 });
@@ -882,13 +866,13 @@ test('N-WP21: the strip remembers nothing, and the canvas is left alone', () => 
  * ------------------------------------------------------------------ */
 
 const tabbar = readFileSync(path.join(webDir, 'tabbar.ts'), 'utf8');
-const lang = readFileSync(path.join(webDir, 'lang.ts'), 'utf8');
+const staticText = readFileSync(path.join(webDir, 'static-text.ts'), 'utf8');
 
 test('N-WP15: nothing on this page shouts', () => {
   // Eight `text-transform: uppercase` rules went, and none came back. They were
   // the card's status label, the subagent heading, the sidebar, settings and
   // menu headings, the colour rows, the connection pill and the history group —
-  // all of them words the six catalogues already write as sentences.
+  // all of them words `strings.json` already writes as sentences.
   assert.equal(
     css.includes('text-transform: uppercase'),
     false,
@@ -987,10 +971,10 @@ test('N-WP15: a bar of one tab is not drawn, and a second tab brings it back', (
 test('N-WP15: the tagline is the tab title, not a line of the bar', () => {
   assert.equal(html.includes('nz-brand__tag'), false, 'the tagline is back on the bar');
   assert.equal(css.includes('.nz-brand__tag'), false);
-  // Still translated, still one key, and still in all six catalogues — which
-  // `i18n.test.ts` checks; what this checks is that something writes it.
-  assert.match(lang, /document\.title = /);
-  assert.ok(lang.includes("t('bar.tagline')"));
+  // Still one key, which `strings.test.ts` checks exists; what this checks is that
+  // something writes it.
+  assert.match(staticText, /document\.title = /);
+  assert.ok(staticText.includes("t('bar.tagline')"));
   assert.ok(html.includes('data-nz-title="bar.tagline"'), 'the brand has no tooltip');
 });
 

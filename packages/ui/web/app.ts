@@ -87,17 +87,7 @@ import {
   historyProjectMatches,
 } from '../src/projects.ts';
 import { quotaSourceLabel } from '../src/quota-strip.ts';
-import type { Locale } from '../src/i18n.ts';
-import {
-  installCatalogs,
-  isLocale,
-  readLocaleChoice,
-  resolveLocale,
-  setLocale,
-  t,
-  tCount,
-  writeLocaleChoice,
-} from '../src/i18n.ts';
+import { installStrings, t, tCount } from '../src/strings.ts';
 import { shortcutFor } from '../src/shortcuts.ts';
 import type { SoundSettings } from '../src/sound.ts';
 import {
@@ -163,8 +153,8 @@ import { HistoryPanel, httpTransport, type HistoryTransport } from './history.ts
 import { NeedsYouStrip } from './needs-you.ts';
 import { NotesLayer } from './notes.ts';
 import { ProjectsPanel, SessionList, type ProjectView, type SessionRow } from './projects.ts';
-import { applyStatic, fillLanguagePicker, setRichKey } from './lang.ts';
-import { catalogs } from './locales.ts';
+import { applyStatic, setRichKey } from './static-text.ts';
+import strings from '../strings.json';
 import { UsagePanel } from './quota.ts';
 import { fillSegment, paintSwitch, SettingsPanel } from './settings.ts';
 import { jumpBlockedKey, jumpHint, jumpNeedsShell, Shell } from './shell.ts';
@@ -360,10 +350,7 @@ const HOVER_ROW_KEYS: Readonly<Record<string, string>> = {
 /**
  * The rows, by the id the code sets them by.
  *
- * N-WP13 kept the ids in English and moved the *words* into the catalogue
- * ({@link HOVER_ROW_KEYS}). `this.set('cache read', …)` is a call site, not a
- * label, and translating an internal key would have made the six catalogues
- * part of the control flow.
+ * N-WP13 kept the ids as they were and moved the *words* into `strings.json`
  */
 const CARD_ROWS = [
   'model',
@@ -446,17 +433,11 @@ class HoverCard {
       this.rows.set(label, row);
       this.labels.set(label, name);
     }
-    this.retranslate();
+    this.writeLabels();
   }
 
-  /**
-   * Rewrite the twelve row names and the cache-read note.
-   *
-   * The values are rewritten by the next hover, which is a frame away; these
-   * are written once when the card is built and would otherwise stay in the
-   * language the page loaded in.
-   */
-  retranslate(): void {
+  /** The twelve row names and the cache-read note, written once; the values follow every hover. */
+  private writeLabels(): void {
     setText(this.note, t('hover.cacheReadLine', { note: cacheReadNote() }));
     for (const [label, name] of this.labels) {
       setText(name, t(HOVER_ROW_KEYS[label] ?? label));
@@ -643,38 +624,13 @@ function start(): void {
   const bench = params.get('bench') === '1';
 
   /*
-   * N-WP13. The catalogues go in before a single element is looked up, because
-   * `HoverCard`, `HistoryPanel` and the colour rows all write their labels in
-   * their constructors — with nothing installed they would be built out of
-   * message keys and only fixed by the first language change.
-   *
-   * `?lang=` is a screenshot switch, in the shape of `?theme=` and `?palette=`:
-   * six screenshots of the settings panel are six URLs rather than six sequences
-   * of clicks. It does not become the stored choice.
-   *
-   * N-WP13b: there is one language here rather than a choice that might be
-   * *system*. Nothing stored still means the machine decides — that is what
-   * `resolveLocale` does with an `undefined` choice — but the answer is a real
-   * language from this line on, so the picker has something to tick and the
-   * page has nothing to explain.
+   * The words go in before a single element is looked up, because `HoverCard`,
+   * `HistoryPanel` and the colour rows all write their labels in their
+   * constructors — with nothing installed they would be built out of message
+   * keys. The page is English only; a language an older version stored under
+   * `nazar.locale.v1` is never read, and a `?lang=` in the address is ignored.
    */
-  installCatalogs(catalogs);
-  let localeStorage;
-  try {
-    localeStorage = window.localStorage;
-  } catch {
-    localeStorage = undefined;
-  }
-  const machineLanguages: readonly string[] =
-    window.navigator.languages ?? [window.navigator.language];
-  const forcedLocale = params.get('lang');
-  let localeChoice: Locale = resolveLocale(
-    forcedLocale !== null && isLocale(forcedLocale)
-      ? forcedLocale
-      : readLocaleChoice(localeStorage),
-    machineLanguages,
-  );
-  setLocale(localeChoice);
+  installStrings(strings);
   applyStatic();
 
   const host = element<HTMLDivElement>('canvas-host');
@@ -766,7 +722,6 @@ function start(): void {
   const settingsToggle = element<HTMLButtonElement>('settings-toggle');
   const settingsBack = element<HTMLButtonElement>('settings-back');
   const autoTabsRoot = element<HTMLElement>('auto-tabs');
-  const languageRoot = element<HTMLElement>('language');
   // N-WP16: three switches, two clock fields and a button that proves the
   // browser will actually make a noise.
   const soundEndButton = element<HTMLButtonElement>('sound-end-toggle');
@@ -1257,8 +1212,8 @@ function start(): void {
         /*
          * N-WP-L7: and when it says *why* it cannot, the About line carries the
          * reason instead of disappearing. The key moves onto the element rather
-         * than the text into it, so the replacement follows a language change
-         * like every other sentence on the page (`web/lang.ts`).
+         * than the text into it, so the sentence comes from `strings.json` like
+         * every other on the page (`web/static-text.ts`).
          *
          * A blocker with the jump working is not a state the shell produces;
          * the check is here so a future one could not paint a refusal over a
@@ -3218,59 +3173,6 @@ function start(): void {
     saveTabs();
     saveNames();
   };
-
-  /*
-   * N-WP13: the language picker, and what changing a language costs.
-   *
-   * **No reload.** The catalogues are already in the bundle and every visible
-   * string is read out of them at the moment it is written, so switching is a
-   * matter of writing them all again. Three kinds of string need three
-   * different pushes:
-   *
-   * - the ones in `index.html`, rewritten by `applyStatic` from their
-   *   `data-nz-*` attributes;
-   * - the ones a component wrote in its constructor and would never write
-   *   again — the hover card's row names, the history header, the five colour
-   *   labels, the usage explanation — which is what `retranslate()` is for;
-   * - the ones drawn every frame, which need nothing but a frame. Two views
-   *   cache their elements rather than rebuilding them, so those caches are
-   *   dropped: `renderer.reset()` and `notesLayer.reset()` are the same calls
-   *   the live/frozen swap already makes, and the next frame rebuilds both.
-   *
-   * The picker itself is buttons and not a `<select>`, and it lists the six
-   * languages and nothing else: see `web/lang.ts`.
-   */
-  const paintLanguage = fillLanguagePicker(languageRoot, (locale) => {
-    localeChoice = locale;
-    writeLocaleChoice(localeStorage, locale);
-    paintLanguage(localeChoice);
-    // Clicking the language already on screen is a no-op worth having: it turns
-    // the machine's guess into a choice that survives a change of machine.
-    if (!setLocale(locale)) return;
-    relanguage();
-  });
-  paintLanguage(localeChoice);
-
-  /** Write every string on the page again, in the language now in force. */
-  function relanguage(): void {
-    applyStatic();
-    paintTheme(theme);
-    paintLanguage(localeChoice);
-    card.retranslate();
-    colours.retranslate();
-    colours.refresh();
-    usage.retranslate();
-    needsYou.retranslate();
-    panel.retranslate();
-    // Both keep an element per thing they draw; dropping the cache is how the
-    // words inside them are rebuilt, and the next frame does the rebuilding.
-    renderer.reset();
-    notesLayer.reset();
-    paintSwitch(demoButton, demo);
-    projects.render(projectViews(), tabs.autoProjects);
-    sessionList.render(sessionRows());
-    schedule();
-  }
 
   window.addEventListener('keydown', (event) => {
     const target = event.target;

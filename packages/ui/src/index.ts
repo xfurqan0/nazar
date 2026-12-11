@@ -119,27 +119,10 @@ export type { LayoutState, StorageLike, TabDef, TabsState } from './workspace.js
 export { shortcutFor, shortcutLabel } from './shortcuts.js';
 export type { KeyLike, ShortcutAction } from './shortcuts.js';
 
-/* N-WP13: the six UI languages. The catalogues themselves are JSON under
-   `packages/ui/locales/`; this is the runtime that reads them. */
-export {
-  FALLBACK_LOCALE,
-  LOCALES,
-  LOCALE_KEY,
-  currentLocale,
-  installCatalogs,
-  interpolate,
-  isLocale,
-  pluralCategory,
-  pluralKey,
-  primarySubtag,
-  readLocaleChoice,
-  resolveLocale,
-  setLocale,
-  t,
-  tCount,
-  writeLocaleChoice,
-} from './i18n.js';
-export type { Catalog, Catalogs, Locale, Params, PluralCategory } from './i18n.js';
+/* Every word the canvas draws. The words themselves are `packages/ui/strings.json`;
+   this is what reads them. */
+export { installStrings, interpolate, pluralKey, t, tCount } from './strings.js';
+export type { Params, Strings } from './strings.js';
 
 export {
   ACTIVITIES,

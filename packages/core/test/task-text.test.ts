@@ -113,8 +113,8 @@ test('the cleaner: one line, nothing invisible, a marked cut', () => {
     [`${ch(0xfeff)}leading mark`, 'leading mark', 'a byte-order mark'],
     // The one that is not merely cosmetic: an override reverses everything
     // after it, so a line could be made to display something other than what it
-    // holds. Dropped, on a page that ships six left-to-right languages and sets
-    // no direction at all.
+    // holds. Dropped, on a page that is English, left to right, and sets no
+    // direction at all.
     [`start ${ch(0x202e)} reversed`, 'start reversed', 'a right-to-left override'],
 
     // Nothing left is nothing, not an empty string. A card that draws a blank

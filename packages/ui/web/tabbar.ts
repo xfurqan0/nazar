@@ -25,7 +25,7 @@ import {
   type LinkMenuItem,
 } from '../src/contextmenu.ts';
 import { renameTerminalHint } from '../src/format.ts';
-import { t, tCount } from '../src/i18n.ts';
+import { t, tCount } from '../src/strings.ts';
 import { folderName } from '../src/projects.ts';
 import type { TabsState } from '../src/workspace.ts';
 import { ALL_TAB } from '../src/workspace.ts';

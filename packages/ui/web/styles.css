@@ -723,42 +723,6 @@ body {
   outline-offset: 1px;
 }
 
-/* --------------------------------------------- language picker (N-WP13) */
-
-.nz-language {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
-  padding: 0 4px;
-}
-
-.nz-language__option {
-  padding: 6px 8px;
-  border: 1px solid var(--nz-panel-border);
-  border-radius: 8px;
-  background: transparent;
-  color: var(--nz-text-muted);
-  font: inherit;
-  font-size: var(--nz-size-sm);
-  text-align: center;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.nz-language__option:hover {
-  color: var(--nz-text);
-  background: var(--nz-node-header);
-}
-
-.nz-language__option.is-current {
-  color: var(--nz-accent-text);
-  border-color: var(--nz-accent);
-  background: var(--nz-node-header);
-  font-weight: var(--nz-weight-strong);
-}
-
 .nz-item {
   display: flex;
   align-items: center;

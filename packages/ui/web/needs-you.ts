@@ -170,15 +170,6 @@ export class NeedsYouStrip {
     return this.open;
   }
 
-  /** Rewrite the strings written once, in the language now in force. */
-  retranslate(): void {
-    setText(this.options.title, needsYouTitle());
-    setText(this.options.finishedToggle, finishedTitle());
-    // The rows carry words too, and they are rebuilt rather than rewritten:
-    // dropping the caches is how the next frame says everything again.
-    this.reset();
-  }
-
   /** Drop every cached row. The next `render` rebuilds them. */
   reset(): void {
     for (const els of this.waitingEls.values()) els.root.remove();

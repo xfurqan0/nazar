@@ -24,7 +24,7 @@
  *    projects stop agreeing about what they are exchanging.
  */
 import { unknownWord } from './format.js';
-import { t, tCount } from './i18n.js';
+import { t, tCount } from './strings.js';
 import type { QuotaItem, QuotaLike } from './quota-strip.js';
 import { quotaItems, severityForPercent, type Severity } from './quota-strip.js';
 import type { StorageLike } from './workspace.js';

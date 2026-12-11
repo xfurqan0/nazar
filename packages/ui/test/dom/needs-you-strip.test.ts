@@ -17,7 +17,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import '../catalogs.ts';
+import '../install-strings.ts';
 import { FakeElement, root } from './double.ts';
 import { MAX_HOST_LABEL } from '../../src/format.ts';
 import type { NeedsYouSession } from '../../src/needs-you.ts';

@@ -253,7 +253,7 @@ test('the project-settings reader is read-only and reads one key', () => {
  * half was a promise in a README. It is a shorter list than it looks and every
  * entry is the same kind of thing — *the user's own arrangement of the picture*:
  * where the cards are, which tabs exist, the names and notes and colours they
- * typed, the language they picked, whether the usage panel is open, whether
+ * typed, whether the usage panel is open, whether
  * they want task text. Nothing derived from a session is in here, and nothing
  * here is ever sent anywhere.
  *
@@ -264,12 +264,12 @@ test('the project-settings reader is read-only and reads one key', () => {
  * N-WP16 adds exactly one, `nazar.sound.v1`: whether each of the two sounds is
  * on, and the quiet-hours window. It is the same kind of thing as the rest —
  * a preference the user set, in the browser they set it in — and nothing about
- * a session is in it.
+ * a session is in it. `nazar.locale.v1` went on 2026-12-12 with every language
+ * but English: it is never read again.
  */
 const STORAGE_KEYS = [
   'nazar.colours.v1',
   'nazar.layout.v1',
-  'nazar.locale.v1',
   'nazar.names.v1',
   'nazar.notes.v1',
   'nazar.palette',

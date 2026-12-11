@@ -88,12 +88,8 @@ if (!existsSync(exe)) {
 const SCREEN = { w: 1920, h: 1080 };
 const FILETIME_UNIX_MS = 11_644_473_600_000;
 
-const catalogue = (key) =>
-  ['en', 'es', 'ko', 'ru', 'tr', 'zh'].map(
-    (locale) => JSON.parse(readFileSync(path.join(import.meta.dirname, '..', 'packages', 'ui', 'locales', `${locale}.json`), 'utf8'))[key],
-  );
-const shownSentences = catalogue('hint.shownInPane');
-const saysShown = (text) => shownSentences.includes(String(text ?? '').trim());
+const shownSentence = JSON.parse(readFileSync(path.join(import.meta.dirname, '..', 'packages', 'ui', 'strings.json'), 'utf8'))['hint.shownInPane'];
+const saysShown = (text) => String(text ?? '').trim() === shownSentence;
 
 const scratch = mkdtempSync(path.join(os.tmpdir(), 'nazar-panes-link-'));
 const homeDir = os.homedir();

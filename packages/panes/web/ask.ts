@@ -4,8 +4,8 @@
  *
  * **The shell decides; this page asks.** Whether anything would end, and every sentence of
  * the question, come from the shell (`apps/desktop/src/ending.rs`): it looks at the process
- * tree and the sessions the canvas sent, and words the question in the machine's language
- * from the canvas's locale files. This file draws it and says what the person answered.
+ * tree and the sessions the canvas sent, and words the question from the canvas's
+ * `strings.json`. This file draws it and says what the person answered.
  *
  * **The default is to end nothing.** The question opens with the keyboard on the button
  * that keeps them running; Escape, and anything that takes the question away, is that same

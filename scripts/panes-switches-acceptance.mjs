@@ -82,11 +82,9 @@ if (!existsSync(exe)) {
 
 const SCREEN = { w: 1920, h: 1080 };
 
-/** The refusal's sentence in each of the six catalogues: the canvas speaks the machine's language. */
-const refusals = ['en', 'es', 'ko', 'ru', 'tr', 'zh'].map(
-  (locale) => JSON.parse(readFileSync(path.join(import.meta.dirname, '..', 'packages', 'ui', 'locales', `${locale}.json`), 'utf8'))['hint.panesTerminalsOpen'],
-);
-const saysTerminalsOpen = (text) => refusals.includes(String(text ?? '').trim());
+/** The refusal's sentence, as the canvas writes it. */
+const refusal = JSON.parse(readFileSync(path.join(import.meta.dirname, '..', 'packages', 'ui', 'strings.json'), 'utf8'))['hint.panesTerminalsOpen'];
+const saysTerminalsOpen = (text) => String(text ?? '').trim() === refusal;
 const scratch = mkdtempSync(path.join(os.tmpdir(), 'nazar-panes-switches-'));
 const homeDir = os.homedir();
 const tag = `.nazar-panes-acc-${randomBytes(4).toString('hex')}`;

@@ -8,18 +8,14 @@
  * that compiled but answered the same sentence for all three would leave the
  * bug exactly where it was while every test still passed.
  *
- * Driven with a diagnosis in each of the six languages, because a catalogue
- * that only has the English text is a page that quietly speaks English to
- * somebody who asked for Korean.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import './catalogs.ts';
+import './install-strings.ts';
 import type { EmptyDiagnosis, EmptyReason } from '@nazar/core';
 
 import { emptyStateLines } from '../src/empty.ts';
-import { FALLBACK_LOCALE, LOCALES, currentLocale, setLocale } from '../src/i18n.ts';
 
 const REASONS: readonly EmptyReason[] = ['noConfigDir', 'noSessions', 'staleSessions'];
 
@@ -45,8 +41,6 @@ test('N-WP20: the three empty canvases get three different answers', () => {
 });
 
 test('N-WP20: the advice actually fits the reason it is given for', () => {
-  setLocale(FALLBACK_LOCALE);
-
   // The old page told everybody to start `claude`. That is right for exactly
   // one of the three, and these are the two it was wrong for.
   const moved = emptyStateLines(diagnosis('noConfigDir'));
@@ -59,26 +53,16 @@ test('N-WP20: the advice actually fits the reason it is given for', () => {
   assert.match(none.next, /terminal/, 'and the one case where starting a session is the answer');
 });
 
-test('N-WP20: every reason has a full set of words in all six languages', () => {
-  for (const locale of LOCALES) {
-    // `setLocale` answers false for a language already in force, so the check
-    // is where it landed, not what it returned.
-    setLocale(locale);
-    assert.equal(currentLocale(), locale, `${locale} did not install`);
-    for (const reason of REASONS) {
-      const lines = emptyStateLines(diagnosis(reason));
-      // An untranslated key falls through as the key itself, which is exactly
-      // what a reader of that language would see on the page.
-      assert.ok(!lines.why.startsWith('empty.'), `${locale} has no reason for ${reason}`);
-      assert.ok(!lines.next.startsWith('empty.'), `${locale} has no next step for ${reason}`);
-    }
+test('N-WP20: every reason has a full set of words', () => {
+  for (const reason of REASONS) {
+    const lines = emptyStateLines(diagnosis(reason));
+    // A key nobody wrote falls through as the key itself, which is what the page would show.
+    assert.ok(!lines.why.startsWith('empty.'), `no reason for ${reason}`);
+    assert.ok(!lines.next.startsWith('empty.'), `no next step for ${reason}`);
   }
-  setLocale(FALLBACK_LOCALE);
 });
 
 test('N-WP20: the notes appear only when true, and never as the reason', () => {
-  setLocale(FALLBACK_LOCALE);
-
   const healthy = emptyStateLines(diagnosis('noSessions'));
   assert.deepEqual(healthy.notes, [], 'a machine with nothing else wrong says nothing else');
 

@@ -12,15 +12,14 @@
  *    tool that confuses the two is worse than no tool.
  */
 
-import { t, tCount } from './i18n.js';
+import { t, tCount } from './strings.js';
 
 /** What every formatter returns when it was given nothing to format. */
 /**
  * The word every reading that could not be taken falls back to.
  *
- * N-WP13 turned it from a constant into a call. It is read out of the
- * catalogue on every use rather than captured once, because the language can
- * change while the page is up and a captured word would be the old language's.
+ * A call rather than a constant: it is read out of `strings.json` on every use,
+ * so a module that runs before the words are installed does not capture the key.
  */
 export function unknownWord(): string {
   return t('word.unknown');

@@ -6,7 +6,7 @@
  */
 import assert from 'node:assert/strict';
 
-import '../test/catalogs.ts';
+import '../test/install-strings.ts';
 import test from 'node:test';
 
 import { makeDemoQuota } from '../src/demo-quota.ts';

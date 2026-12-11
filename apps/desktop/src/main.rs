@@ -59,7 +59,6 @@ mod config;
 // N-WP28: what ends, and asking first. Off Windows no pane exists, so nothing ever asks.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod ending;
-mod i18n;
 mod icon;
 
 // N-WP19a. Both of these compile on all three platforms and only Windows *runs* the half
@@ -82,6 +81,7 @@ mod panes;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod remember;
 mod server;
+mod strings;
 // N-WP26. Off Windows the module is never on, so its state is built and never driven.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod switches;
@@ -173,7 +173,7 @@ struct ShellInfo {
     jump_supported: bool,
     /// N-WP-L7: the one word that says *why* it cannot, when there is one — `wayland`,
     /// `x11`, or absent. One field rather than a sentence, because the sentence the user
-    /// reads has to come out of the canvas's catalogues like every other sentence; see
+    /// reads comes out of the canvas's `strings.json` like every other sentence; see
     /// [`jump::blocker`].
     jump_blocker: Option<&'static str>,
     /// N-WP26: whether this platform has the terminals module. The canvas shows its
