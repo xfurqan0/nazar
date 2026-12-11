@@ -133,9 +133,12 @@ Linux — the maintainer's laptop — is a CI job and a renderer check, not a po
 **Still open:** the module's name; the two floor numbers, measured with Claude Code and
 Codex; keyboard focus moving between the canvas's webview and the grid's, which N-WP26
 implemented and which still waits for a person at the machine to accept (PROJECT.md §8,
-N-WP26's hand checklist); and whether a grid hidden for a long time — behind the canvas, or
-with the window in the tray — keeps up with its terminals' output once Chromium's intensive
-timer throttling starts, which N-WP26 measured for seconds and not for minutes.
+N-WP26's hand checklist), now including the keyboard landing in a pane's terminal after a
+jump; whether a grid hidden for a long time — behind the canvas, or with the window in the
+tray — keeps up with its terminals' output once Chromium's intensive timer throttling
+starts, which N-WP26 measured for seconds and not for minutes; and **Codex's real start
+offset** — how long after `codex` starts its rollout's first timestamp lies — which decides
+whether N-WP27's 120 s window links a real Codex at all (N-WP27's hand checklist).
 
 **Settled by N-WP22 (2026-10-29, PROJECT.md §8):** the two pages share the window as **two
 child webviews** (Tauri's `unstable` multiwebview), not as a local page that frames the canvas
@@ -217,6 +220,32 @@ keyboard, so it never takes the foreground from another application. **Release
 hardening:** the acceptance hook that reads terminal text exists only when the shell says it
 is a debug build, `pane_open` refuses a folder named by the page in a release build, and
 `--panes` and `--panes-alone` are debug-only overrides that write nothing.
+
+**Settled by N-WP27 (2026-12-11, PROJECT.md §8):** answer 3 holds as written, and **the
+link is computed in the shell, from metadata only.** While the module is on, the canvas
+sends `set_sessions` — its live, local sessions, each an id, a provider, a pid, the card's
+name and state word, the start time and, for Codex, the redacted folder — whenever that list
+changes; the shell keeps it in memory, never on disk or on its console, and forgets it when
+the module goes off. Each terminal records its shell's pid, creation time and folder at
+spawn. **Claude** is linked to the nearest pane shell among its process's ancestors (16 steps;
+a program typed into a pane's PowerShell is at depth 1, through `cmd /c` at depth 2).
+**Codex** is linked when a `codex`-named process under a pane — topmost in its branch, not
+Codex's helpers — started in the pane's folder within 5 s before to 120 s after the card's
+start, and only when exactly one card and one process match each other; the window is **not
+measured** with a real Codex, and a `cd` after the pane opened is invisible to it. Three
+creation-time checks keep a reused pid from linking: the shell must still be the process
+spawned, a Claude process may not be younger than its session's start, and no parent on the
+walk may be younger than its child. A linked pane's title bar, after its tab's name, carries
+a bead in the card's state colour, the agent, the card's name and a count; a waiting session
+rings the pane in the card's amber, colours copied from `theme.nazar.json`. **The jump becomes
+*show this pane*** (`show_in_panes`): the grid is shown — from the canvas alone, the split
+view **for that run only**, the stored view kept — the pane's tab comes forward, a zoom on
+another pane is undone, the pane is marked and given the keyboard; anything not linked jumps
+as before. The canvas names a session and never a terminal. The link is recomputed on a new
+session list, a pane opening or closing, a shell exiting, a jump, and every 2 s only while
+the module is on with a pane and a session (one pass ≈ 15 ms, nearly all of it the process
+snapshot); with the module off there is no timer. What N-WP28's confirmation will name is
+`nazar_shell::link::panes_with_agents`.
 
 ### Building blocks (surveyed 2026-10-27)
 

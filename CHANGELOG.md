@@ -28,6 +28,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ever opened by you — the grid opens none by itself, not at login and not when
   the switch is turned on — and terminals already open are not changed.
   Linux and macOS do not have the terminals yet and are not shown the switches.
+- **A terminal in the window knows which session runs in it.** A `claude` you
+  type into one of the window's terminals — or one the switch started — is
+  linked to its card by the process tree, and a `codex` by its folder and the
+  time it started, only when exactly one card fits. The terminal's title bar
+  then carries the card's name, which agent it is and the card's state, and a
+  terminal whose session waits for a permission prompt gets the same amber ring
+  its card does. Renaming the card renames it there too. Double-clicking a
+  linked card — or *Jump* in the Needs-you list — shows that terminal in the
+  window instead of raising another one: the terminals appear beside the canvas
+  if they were hidden (for that run only; the view you chose is kept for the
+  next start), the terminal's tab comes forward and the keyboard goes into it.
+  Every other card jumps as before. This works for a Codex card too, which had
+  no jump at all. Nothing a terminal prints is read for any of it, and the card
+  names the canvas hands the desktop app stay in its memory: never written to
+  disk, never logged.
 
 ### Changed
 
