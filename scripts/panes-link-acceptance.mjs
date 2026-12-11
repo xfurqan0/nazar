@@ -26,7 +26,11 @@
 //   2. show this pane: from the canvas alone the grid becomes visible (for this run — the
 //      stored view is unchanged), the pane's tab comes forward, a zoom on another pane is
 //      undone, the pane is marked and the keyboard goes into it; from split and grid, no view
-//      change; webview bounds and pane_resize counts recorded;
+//      change; webview bounds and pane_resize counts recorded; the card menu's go-to-
+//      terminal item takes the same path, the pane glows in the accent with two pulses in
+//      1.5 s and then not at all, holds a still highlight instead when less motion is asked
+//      for (`prefers-reduced-motion`, emulated), and on a session in no pane the menu's
+//      item takes the old jump;
 //   3. Codex: the right folder and start → linked; a card in another folder, one started
 //      outside the window → not linked; a second card that matches too → neither is;
 //   4. the cost of one link pass, from the build's own console (counts and durations only).
@@ -307,6 +311,31 @@ async function doubleClickCard(app, canvas, id) {
   );
 }
 
+/**
+ * The card menu's own *Go to terminal*: the menu opened from the card's ⋯ control, and its
+ * jump item clicked, both through the page's own DOM events.
+ */
+async function menuJump(app, canvas, id) {
+  await run(app, canvas, `document.getElementById('hint').textContent = ''; true`);
+  const opened = await run(
+    app,
+    canvas,
+    `(() => { const m = document.querySelector('.nz-session[data-session-id="${id}"] [data-action="menu"]'); if (!m) return false; m.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })); return true; })()`,
+  );
+  const item = await until(() => run(app, canvas, `document.querySelector('#cardmenu .nz-menu__item--jump') !== null`), 3000, 50);
+  if (!opened || item === null) return false;
+  return run(app, canvas, `(() => { const b = document.querySelector('#cardmenu .nz-menu__item--jump'); b.click(); return true; })()`);
+}
+
+/** The glow on a pane, as the panes page draws it: its ::before, read through the page. */
+async function glowOf(app, panes, key) {
+  return run(
+    app,
+    panes,
+    `(() => { const p = document.querySelector('.pane[data-key="${key}"]'); if (!p) return null; const s = getComputedStyle(p, '::before'); return { marked: p.classList.contains('pane--revealed'), content: s.content, animation: s.animationName, duration: s.animationDuration, iterations: s.animationIterationCount, opacity: Number(s.opacity), border: s.borderTopColor, borderWidth: s.borderTopWidth, shadow: s.boxShadow !== 'none' }; })()`,
+  );
+}
+
 async function hintText(app, canvas) {
   return until(async () => {
     const text = await run(app, canvas, `document.getElementById('hint').hidden ? '' : document.getElementById('hint').textContent`);
@@ -483,24 +512,32 @@ async function main() {
 
   /* -- 2. show this pane --------------------------------------------------- */
   const showSteps = [];
-  async function showStep(label, sessionId, wantKey, wantTab) {
+  async function showStep(label, sessionId, wantKey, wantTab, via = 'dblclick') {
     const before = await callCount(app, panes);
     const offset = consoleText(app).length;
     const revealedBefore = (await snap(app, panes)).revealed;
     const j0 = Date.now();
-    await doubleClickCard(app, canvas, sessionId);
+    if (via === 'menu') await menuJump(app, canvas, sessionId);
+    else await doubleClickCard(app, canvas, sessionId);
     const hint = await hintText(app, canvas);
     const s = await until(async () => {
       const now = await snap(app, panes);
       return now.revealed > revealedBefore ? now : null;
     }, 10000, 50);
     const ms = Date.now() - j0;
-    await sleep(700);
+    // The glow, mid-pulse and after: two 750 ms pulses, then nothing.
+    await sleep(250);
+    const glow = { early: await glowOf(app, panes, wantKey) };
+    await sleep(450);
     const after = await snap(app, panes);
     const t = after.terminals.find((x) => x.key === wantKey);
     const state = await call(app, canvas, 'get_panes');
+    await sleep(900);
+    glow.after = await glowOf(app, panes, wantKey);
     const step = {
       label,
+      via,
+      glow,
       hint,
       ms,
       view: state.value?.view,
@@ -550,6 +587,40 @@ async function main() {
     await click(app, canvas, '#panes-view [data-view="split"]');
     await until(async () => (await geometry(app, canvas)).visibility === 'visible', 10000);
     await sleep(700);
+  }
+  // The card menu's Go to terminal takes the same path as the double-click, and the pane
+  // glows: the accent frame, two pulses, then gone.
+  {
+    const { step, ok } = await showStep('from split, through the card menu', sessionA, p1.key, 'all', 'menu');
+    const early = step.glow.early;
+    const glowing = early !== null && early.marked && early.animation === 'pane-revealed' && early.iterations === '2' && early.duration === '0.75s' && early.border === 'rgb(63, 169, 245)' && early.borderWidth === '3px' && early.shadow && early.opacity > 0.5;
+    check('the card menu\u2019s go-to-terminal shows the linked pane, like the double-click', ok, step);
+    check('the pane glows in the accent, pulsing twice in 1.5 s, and the glow is gone after', glowing && step.glow.after?.marked === false, step.glow);
+  }
+  // Less motion asked for: the same highlight, still, for as long.
+  {
+    await app.cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] }, panes.session);
+    const revealedBefore = (await snap(app, panes)).revealed;
+    await menuJump(app, canvas, sessionB);
+    await until(async () => ((await snap(app, panes)).revealed > revealedBefore ? true : null), 10000, 50);
+    const early = await glowOf(app, panes, p2.key);
+    await sleep(900);
+    const middle = await glowOf(app, panes, p2.key);
+    await sleep(900);
+    const after = await glowOf(app, panes, p2.key);
+    await app.cdp.send('Emulation.setEmulatedMedia', { features: [] }, panes.session);
+    results.reducedMotion = { early, middle, after };
+    check('with less motion asked for, the highlight holds still instead of pulsing, and goes', early?.animation === 'none' && early.opacity === 1 && early.border === 'rgb(63, 169, 245)' && middle?.marked === true && middle.opacity === 1 && after?.marked === false, results.reducedMotion);
+  }
+  // A session in no pane: the menu's item still takes the old jump.
+  {
+    const revealedBefore = (await snap(app, panes)).revealed;
+    const went = await menuJump(app, canvas, sessionC);
+    const hint = await hintText(app, canvas);
+    await sleep(300);
+    const after = await snap(app, panes);
+    results.menuOutside = { went, hint, revealed: after.revealed - revealedBefore };
+    check('the card menu\u2019s item on a session outside every pane takes the old jump', went === true && hint !== null && /no window above this session/u.test(hint) && !saysShown(hint) && after.revealed === revealedBefore, results.menuOutside);
   }
   results.show = showSteps;
 
