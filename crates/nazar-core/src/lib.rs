@@ -21,6 +21,7 @@
 //! | [`liveness`] | `liveness.ts` | Is a pid alive, defined per OS |
 //! | [`task_text`] | `task-text.ts` | The opt-in human turn |
 //! | [`agent_done`] | `agent-done.ts` | When a subagent is finished |
+//! | [`date`] | every `Date.parse`, `readResetsAt` | Time stamps; the only place time is parsed |
 //! | [`transcript_tailer`] | `transcript-tailer.ts` | Incremental JSONL reads |
 //! | [`poll`] | `fs-watch.ts` and the timers | Poll floor, watch accelerator, test driver |
 //! | [`files`] | — | Read-only filesystem helpers and the error convention |
@@ -68,6 +69,10 @@
 //! [`redact`]: `(?-u:\b)` for `\b`, [`js::JS_WHITESPACE_CLASS`] for `\s`, and `(?i-u:…)`
 //! for a non-Unicode `/i`.
 //!
+//! **Time stamps.** Parsed by [`date`] and nowhere else: [`date::parse`] for a string,
+//! [`date::parse_value`] / [`date::parse_value_capped`] for a JSON value,
+//! [`date::resets_at_ms`] for Unix seconds. A reader never writes its own date parser.
+//!
 //! **Clock.** Nothing reads the wall clock directly. A reader takes a
 //! [`poll::SharedClock`] (or reads [`poll::Pass::now_ms`]); tests use a
 //! [`poll::ManualClock`].
@@ -94,6 +99,7 @@
 #![deny(unsafe_code)]
 
 pub mod agent_done;
+pub mod date;
 pub mod files;
 pub mod js;
 pub mod json;
