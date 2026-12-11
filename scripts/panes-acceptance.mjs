@@ -30,21 +30,29 @@
 //
 // Prints one JSON document and exits non-zero when any check failed.
 
-import { execFileSync, spawn } from 'node:child_process';
-import {
-  closeSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  openSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { Cdp, evaluate, freePort } from './screenshots.mjs';
+import {
+  below,
+  call,
+  evaluate,
+  exists,
+  isCanvas,
+  isPanes,
+  launch as start,
+  pages,
+  processes,
+  pwsh,
+  reached,
+  refused,
+  resizeOwnWindow,
+  sleep,
+  survivors,
+  waitForPage,
+} from './panes-driver.mjs';
 
 const args = process.argv.slice(2);
 const option = (name) => {
@@ -74,161 +82,10 @@ function check(name, ok, detail) {
   if (!ok) failed += 1;
 }
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-/* ---- processes, read with PowerShell ------------------------------- */
-
-function pwsh(script) {
-  return execFileSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', `${script}; exit 0`], {
-    encoding: 'utf8',
-    windowsHide: true,
-    maxBuffer: 64 * 1024 * 1024,
-  });
+/** Start the build: panes-driver.mjs's `launch`, with this run's build and scratch folder. */
+function launch(name, extraArgs, options) {
+  return start(exe, scratch, name, extraArgs, options);
 }
-
-/** A JSON answer from PowerShell, which prints nothing for none and an object for one. */
-function list(text) {
-  const trimmed = text.trim();
-  return trimmed === '' ? [] : [].concat(JSON.parse(trimmed));
-}
-
-/** Every process on the machine: pid, parent, name, creation time, command line. */
-function processes() {
-  return list(
-    pwsh(
-      'Get-CimInstance Win32_Process | ForEach-Object { [pscustomobject]@{ pid = $_.ProcessId; ppid = $_.ParentProcessId; name = $_.Name; created = $(if ($_.CreationDate) { $_.CreationDate.ToFileTimeUtc() } else { 0 }); cmd = $_.CommandLine } } | ConvertTo-Json -Compress -Depth 3',
-    ),
-  );
-}
-
-/**
- * Every process below `root` — **and only if it is younger than its parent.** A parent id
- * is just a number, and a number is reused: the first run of this script counted a chat
- * client's helper, started the day before, as a child of one of its terminals, because
- * the helper's long-dead parent had had the same pid. The shell's own sweep compares
- * creation times for the same reason (`apps/desktop/src/panes.rs`, `confine_stray`).
- */
-function below(all, root) {
-  const byPid = new Map(all.map((p) => [p.pid, p]));
-  const found = [];
-  const frontier = [root];
-  const seen = new Set([root]);
-  while (frontier.length > 0) {
-    const parent = frontier.pop();
-    const born = byPid.get(parent)?.created ?? 0;
-    for (const p of all) {
-      if (p.ppid === parent && p.created >= born && !seen.has(p.pid)) {
-        seen.add(p.pid);
-        found.push(p);
-        frontier.push(p.pid);
-      }
-    }
-  }
-  return found;
-}
-
-/** Whether a pid answers at all — `OpenProcess` underneath, no PowerShell. */
-function exists(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error.code === 'EPERM';
-  }
-}
-
-/**
- * Which of `recorded` is still alive, matching pid *and* creation time, so a pid the
- * system has already handed to somebody else is not mistaken for a survivor.
- */
-function survivors(recorded) {
-  if (recorded.length === 0) return [];
-  const ids = [...new Set(recorded.map((p) => p.pid))].join(',');
-  const now = list(
-    pwsh(
-      `Get-Process -Id ${ids} -ErrorAction SilentlyContinue | ForEach-Object { $t = 0; try { $t = $_.StartTime.ToFileTimeUtc() } catch {}; [pscustomobject]@{ pid = $_.Id; created = $t } } | ConvertTo-Json -Compress`,
-    ),
-  );
-  return recorded.filter((p) =>
-    now.some((q) => q.pid === p.pid && (q.created === 0 || Math.abs(q.created - p.created) < 10000)),
-  );
-}
-
-/* ---- the build ----------------------------------------------------- */
-
-async function launch(name, extraArgs, { cwd = scratch, env = {} } = {}) {
-  const port = await freePort();
-  const home = path.join(scratch, `home-${name}`);
-  mkdirSync(home, { recursive: true });
-  const out = openSync(path.join(scratch, `${name}.out.txt`), 'w');
-  const err = openSync(path.join(scratch, `${name}.err.txt`), 'w');
-  const child = spawn(exe, ['--hidden', ...extraArgs], {
-    cwd,
-    env: {
-      ...process.env,
-      NAZAR_HOME: home,
-      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
-      ...env,
-    },
-    stdio: ['ignore', out, err],
-    windowsHide: true,
-  });
-  closeSync(out);
-  closeSync(err);
-  const started = Date.now();
-  let browser;
-  while (Date.now() - started < 60000) {
-    if (child.exitCode !== null) throw new Error(`${name}: the build exited with ${child.exitCode}`);
-    try {
-      const version = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
-      browser = version.webSocketDebuggerUrl;
-      break;
-    } catch {
-      await sleep(200);
-    }
-  }
-  if (!browser) throw new Error(`${name}: WebView2 never opened its DevTools port`);
-  const cdp = await Cdp.connect(browser);
-  return { name, child, pid: child.pid, cdp, port, home, started };
-}
-
-async function pages(app) {
-  const { targetInfos } = await app.cdp.send('Target.getTargets');
-  return targetInfos.filter((t) => t.type === 'page');
-}
-
-async function waitForPage(app, test, timeout = 60000) {
-  const started = Date.now();
-  while (Date.now() - started < timeout) {
-    const found = (await pages(app)).find((t) => test(t.url));
-    if (found) {
-      const { sessionId } = await app.cdp.send('Target.attachToTarget', {
-        targetId: found.targetId,
-        flatten: true,
-      });
-      return { session: sessionId, url: found.url, targetId: found.targetId, ms: Date.now() - app.started };
-    }
-    await sleep(150);
-  }
-  return null;
-}
-
-const isCanvas = (url) => /^http:\/\/127\.0\.0\.1:\d+\//u.test(url);
-const isPanes = (url) => /^https?:\/\/tauri\.localhost\/panes\.html/u.test(url);
-
-/** Call a command from a page, as data: `{ ok, value }` or `{ ok: false, error }`. */
-async function call(app, page, cmd, payload = {}) {
-  return evaluate(
-    app.cdp,
-    page.session,
-    `window.__TAURI__.core.invoke(${JSON.stringify(cmd)}, ${JSON.stringify(payload)}).then((value) => ({ ok: true, value }), (error) => ({ ok: false, error: String(error) }))`,
-    { awaitPromise: true },
-  );
-}
-
-const refused = (outcome) => !outcome.ok && /not allowed/u.test(outcome.error);
-/** Reached the command — the ACL let it through — whatever the command then said. */
-const reached = (outcome) => outcome.ok || !/not allowed/u.test(outcome.error);
 
 async function waitForLive(app, canvas) {
   const started = Date.now();
@@ -277,7 +134,10 @@ async function geometry(app, page) {
 
 // Installed in the panes page. A terminal here is the raw protocol with no xterm.js: it
 // answers ConPTY's opening cursor query itself, queued until `pane_open` has returned —
-// the same rule `panes.js` follows — and keeps everything it received as text.
+// the same rule the grid page follows — and keeps everything it received as text. Since
+// N-WP25 it also acknowledges what it received (`pane_ack`), as the grid page does once
+// xterm.js has parsed it: a terminal whose output is never acknowledged stops being read
+// after a window of it.
 const HELPER = String.raw`(() => {
   if (window.__acc) return true;
   const core = window.__TAURI__.core;
@@ -288,20 +148,28 @@ const HELPER = String.raw`(() => {
     .replace(/\x1b[=>()][0-9A-Za-z]?/g, '');
   window.__acc = {
     async open(cwd, cols, rows) {
-      const t = { id: null, raw: '', bytes: 0, messages: 0, exit: undefined, early: [], queued: 0 };
+      const t = { id: null, raw: '', bytes: 0, messages: 0, exit: undefined, early: [], queued: 0, unacked: 0 };
       const decoder = new TextDecoder();
       const answer = (data) => {
         if (t.id === null) { t.early.push(data); t.queued += 1; }
         else core.invoke('pane_write', { id: t.id, data });
+      };
+      const ack = () => {
+        if (t.id === null || t.unacked === 0) return;
+        const bytes = t.unacked;
+        t.unacked = 0;
+        core.invoke('pane_ack', { id: t.id, bytes }).catch(() => {});
       };
       const channel = new core.Channel();
       channel.onmessage = (m) => {
         if (m instanceof ArrayBuffer) {
           t.messages += 1;
           t.bytes += m.byteLength;
+          t.unacked += m.byteLength;
           const text = decoder.decode(m, { stream: true });
           if (text.includes('\x1b[6n')) answer('\x1b[1;1R');
           t.raw += text;
+          ack();
           return;
         }
         if (m && 'exit' in m) t.exit = m.exit;
@@ -310,6 +178,7 @@ const HELPER = String.raw`(() => {
       t.id = await core.invoke('pane_open', { cwd, cols, rows, channel });
       t.openMs = performance.now() - opened;
       for (const data of t.early.splice(0)) await core.invoke('pane_write', { id: t.id, data });
+      ack();
       terms.set(t.id, t);
       return { id: t.id, queuedAnswers: t.queued, openMs: t.openMs };
     },
@@ -445,30 +314,6 @@ async function panesOff() {
 
 /* ---- 2 and 3. panes on, then the kill test ------------------------- */
 
-/** Resize the build's own hidden window by handle — no activation, no input. */
-function resizeOwnWindow(pid, width, height) {
-  const script = String.raw`
-Add-Type -Namespace N -Name W -MemberDefinition @'
-[DllImport("user32.dll")] public static extern bool SetWindowPos(System.IntPtr h, System.IntPtr a, int x, int y, int cx, int cy, uint f);
-[DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc p, System.IntPtr l);
-[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint pid);
-[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(System.IntPtr h, System.Text.StringBuilder s, int n);
-[DllImport("user32.dll")] public static extern bool GetClientRect(System.IntPtr h, out RECT r);
-public delegate bool EnumProc(System.IntPtr h, System.IntPtr l);
-[StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
-'@
-$box = @{ h = [System.IntPtr]::Zero }
-[N.W]::EnumWindows({ param($h, $l) $p = [uint32]0; [void][N.W]::GetWindowThreadProcessId($h, [ref]$p); if ($p -eq ${pid}) { $s = New-Object System.Text.StringBuilder 64; [void][N.W]::GetWindowText($h, $s, 64); if ($s.ToString() -eq 'Nazar') { $box.h = $h } }; $true }, [System.IntPtr]::Zero) | Out-Null
-$found = $box.h
-if ($found -eq [System.IntPtr]::Zero) { 'null'; exit 0 }
-# SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
-[void][N.W]::SetWindowPos($found, [System.IntPtr]::Zero, 0, 0, ${width}, ${height}, 0x2 -bor 0x4 -bor 0x10)
-$r = New-Object N.W+RECT; [void][N.W]::GetClientRect($found, [ref]$r)
-@{ clientWidth = $r.R - $r.L; clientHeight = $r.B - $r.T } | ConvertTo-Json -Compress
-`;
-  return JSON.parse(pwsh(script));
-}
-
 async function panesOn() {
   const env = {};
   let cwd = scratch;
@@ -562,6 +407,16 @@ async function panesOn() {
         url: c.frame.url,
         unreachableUrl: c.frame.unreachableUrl,
       }));
+      // WebView2 158 puts the blocked frame's error page in a process of its own: it is no
+      // longer in the parent's frame tree but a target of type `iframe`, whose listed URL is
+      // the one that was refused. What document it really holds is read from inside it.
+      const { targetInfos } = await app.cdp.send('Target.getTargets');
+      for (const target of targetInfos.filter((t) => t.type === 'iframe')) {
+        const { sessionId } = await app.cdp.send('Target.attachToTarget', { targetId: target.targetId, flatten: true });
+        const href = await evaluate(app.cdp, sessionId, 'location.href');
+        frames.push({ url: href, listedAs: target.url, outOfProcess: true });
+        await app.cdp.send('Target.detachFromTarget', { sessionId }).catch(() => {});
+      }
       await evaluate(app.cdp, panes.session, `document.getElementById('acc-frame')?.remove(); true`);
       stop();
       results.on.panesFramesItself = {
@@ -575,11 +430,18 @@ async function panesOn() {
       );
     }
 
-    // The page's own terminal (panes.js opened it at home on load).
-    const own = await evaluate(app.cdp, panes.session, `document.getElementById('status').textContent`);
-    const ownRows = await evaluate(app.cdp, panes.session, `document.querySelector('.xterm-rows')?.innerText ?? ''`);
-    results.on.pageTerminal = { status: own, firstRows: ownRows.split('\n').filter(Boolean).slice(0, 3) };
-    check('on: the page opened its own terminal and the shell drew a prompt', /^terminal \d+/u.test(own) && /PS [A-Z]:\\/u.test(ownRows), results.on.pageTerminal);
+    // The page's own terminal: the grid page (N-WP25) opens one at home on load. It draws
+    // with WebGL, so its text is read from xterm.js's buffer rather than from the DOM.
+    let own = null;
+    let ownRows = [];
+    for (let tries = 0; tries < 100; tries += 1) {
+      own = await evaluate(app.cdp, panes.session, `window.__nazarPanes?.snapshot().panes[0] ?? null`);
+      ownRows = own?.id ? await evaluate(app.cdp, panes.session, `window.__nazarPanes.text(${JSON.stringify(own.key)}, 10)`) : [];
+      if (ownRows.some((row) => /PS [A-Z]:\\/u.test(row))) break;
+      await sleep(150);
+    }
+    results.on.pageTerminal = { id: own?.id, told: own?.told, renderer: own?.renderer, prompt: ownRows.some((row) => /PS [A-Z]:\\/u.test(row)) };
+    check('on: the page opened its own terminal and the shell drew a prompt', typeof own?.id === 'number' && results.on.pageTerminal.prompt, results.on.pageTerminal);
     if (shots) {
       mkdirSync(shots, { recursive: true });
       for (const [name, page] of [['canvas', canvas], ['panes', panes]]) {
