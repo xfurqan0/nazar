@@ -242,6 +242,9 @@ fn main() {
             app.manage(switches::Switches::new(runtime));
             // N-WP27: the links, in memory only; its worker starts with the module.
             app.manage(links::Linker::default());
+            // N-WP26s: the canvas server's port, which the canvas's webview and commands are
+            // held to exactly. None until the server is up.
+            app.manage(webviews::CanvasOrigin::default());
 
             // The window used to come from `tauri.conf.json` by itself; it is declared there
             // still, with `"create": false`, and built here so that its webviews can carry
@@ -498,7 +501,7 @@ fn boot_up(app: &AppHandle) {
                     )
                     .with_url(&url)
             });
-            go_to_canvas(app, &url);
+            go_to_canvas(app, port);
         }
         Err(error) => {
             let report = node::doctor(&entry);
@@ -555,15 +558,20 @@ fn publish(app: &AppHandle, change: impl FnOnce(&BootState) -> BootState) {
     let _ = app.emit(BOOT_EVENT, next);
 }
 
-/// Point the webview at the canvas.
+/// Point the webview at the canvas on `port`.
 ///
 /// Done here rather than from the boot page: the URL is already known on this side, and a
 /// page that navigated itself would be trusting an address that arrived over IPC.
-fn go_to_canvas(app: &AppHandle, url: &str) {
+///
+/// N-WP26s: the port is recorded first, because the canvas's webview may navigate to the
+/// canvas server's exact origin and nowhere else, and its commands answer only a page there.
+/// The address is built from the port, so the rule and the navigation agree on the host.
+fn go_to_canvas(app: &AppHandle, port: u16) {
+    webviews::set_canvas_port(app, Some(port));
     let Some(canvas) = webviews::canvas(app) else {
         return;
     };
-    match tauri::Url::parse(url) {
+    match tauri::Url::parse(&webviews::canvas_url(port)) {
         Ok(parsed) => {
             let _ = canvas.navigate(parsed);
         }
@@ -608,6 +616,8 @@ pub fn reload_main_window(app: &AppHandle) {
 
 /// Stop the child server, if one is running.
 fn stop_server(app: &AppHandle) {
+    // N-WP26s: from here no page is the canvas until a server is up again.
+    webviews::set_canvas_port(app, None);
     if let Some(shell) = app.try_state::<Shell>()
         && let Ok(mut slot) = shell.server.lock()
         && let Some(mut handle) = slot.take()
@@ -646,7 +656,6 @@ fn restart_server(app: &AppHandle) -> Result<(), String> {
     };
 
     let handle = server::start(&entry, stored, task_text, &remotes)?;
-    let url = handle.url.clone();
     let port = handle.port;
     if let Ok(mut slot) = shell.server.lock() {
         *slot = Some(handle);
@@ -654,7 +663,8 @@ fn restart_server(app: &AppHandle) -> Result<(), String> {
     if let Ok(mut config) = shell.config.lock() {
         let _ = config.remember_port(port);
     }
-    go_to_canvas(app, &url);
+    // N-WP26s: the canvas's allowed origin follows the port, which a restart may change.
+    go_to_canvas(app, port);
     Ok(())
 }
 
@@ -699,27 +709,35 @@ fn boot_state(shell: tauri::State<'_, Shell>) -> BootState {
 }
 
 /// What the canvas needs to know about the thing hosting it.
+///
+/// **N-WP26s: every canvas command asks [`webviews::from_canvas_page`] first** — the calling
+/// webview is the canvas's and the page in it is on the canvas server's exact origin. The
+/// capability matches any port on 127.0.0.1, so this is the lock that keeps another local
+/// server's page off these commands even if it were ever shown in the canvas's webview.
 #[tauri::command]
-fn shell_info() -> ShellInfo {
-    ShellInfo {
+fn shell_info(webview: tauri::Webview) -> Result<ShellInfo, String> {
+    webviews::from_canvas_page(&webview)?;
+    Ok(ShellInfo {
         shell: true,
         version: VERSION.to_owned(),
         platform: std::env::consts::OS.to_owned(),
         jump_supported: jump::supported(),
         jump_blocker: jump::blocker(),
         panes_supported: switches::SUPPORTED,
-    }
+    })
 }
 
 /// Bring the terminal running the session with this pid to the front.
 #[tauri::command]
-fn jump_to_session(pid: u32) -> Result<JumpOutcome, String> {
+fn jump_to_session(webview: tauri::Webview, pid: u32) -> Result<JumpOutcome, String> {
+    webviews::from_canvas_page(&webview)?;
     jump::jump(pid)
 }
 
 /// Whether Windows starts Nazar at login.
 #[tauri::command]
-fn get_autostart(app: AppHandle) -> Result<bool, String> {
+fn get_autostart(app: AppHandle, webview: tauri::Webview) -> Result<bool, String> {
+    webviews::from_canvas_page(&webview)?;
     app.autolaunch()
         .is_enabled()
         .map_err(|error| error.to_string())
@@ -730,7 +748,8 @@ fn get_autostart(app: AppHandle) -> Result<bool, String> {
 /// The registry write is what matters; the settings file is a record of intent, so a
 /// failure to write it is reported but does not undo the switch.
 #[tauri::command]
-fn set_autostart(app: AppHandle, enabled: bool) -> Result<bool, String> {
+fn set_autostart(app: AppHandle, webview: tauri::Webview, enabled: bool) -> Result<bool, String> {
+    webviews::from_canvas_page(&webview)?;
     let launcher = app.autolaunch();
     if enabled {
         launcher.enable().map_err(|error| error.to_string())?;
@@ -754,12 +773,16 @@ fn set_autostart(app: AppHandle, enabled: bool) -> Result<bool, String> {
 /// when the settings panel is built, so the switch is painted from the machine's own
 /// answer rather than from a value the page remembered.
 #[tauri::command]
-fn get_task_text_off(shell: tauri::State<'_, Shell>) -> bool {
-    shell
+fn get_task_text_off(
+    webview: tauri::Webview,
+    shell: tauri::State<'_, Shell>,
+) -> Result<bool, String> {
+    webviews::from_canvas_page(&webview)?;
+    Ok(shell
         .config
         .lock()
         .map(|config| !config.task_text_allowed())
-        .unwrap_or(false)
+        .unwrap_or(false))
 }
 
 /// Turn recording mode on or off, and restart the canvas server so it takes effect.
@@ -775,7 +798,8 @@ fn get_task_text_off(shell: tauri::State<'_, Shell>) -> bool {
 /// arrangement — but a restart that had to take a different port would otherwise leave
 /// the webview showing a dead address.
 #[tauri::command]
-fn set_task_text_off(app: AppHandle, off: bool) -> Result<bool, String> {
+fn set_task_text_off(app: AppHandle, webview: tauri::Webview, off: bool) -> Result<bool, String> {
+    webviews::from_canvas_page(&webview)?;
     let Some(shell) = app.try_state::<Shell>() else {
         return Err("the shell is not ready".to_owned());
     };
@@ -805,12 +829,16 @@ fn set_task_text_off(app: AppHandle, off: bool) -> Result<bool, String> {
 /// Asked once, when the settings panel is built, so the field is filled from the file
 /// rather than from anything the page remembered.
 #[tauri::command]
-fn get_remotes(shell: tauri::State<'_, Shell>) -> Vec<String> {
-    shell
+fn get_remotes(
+    webview: tauri::Webview,
+    shell: tauri::State<'_, Shell>,
+) -> Result<Vec<String>, String> {
+    webviews::from_canvas_page(&webview)?;
+    Ok(shell
         .config
         .lock()
         .map(|config| config.remotes())
-        .unwrap_or_default()
+        .unwrap_or_default())
 }
 
 /// Replace the list and restart the canvas server so it takes effect.
@@ -821,7 +849,12 @@ fn get_remotes(shell: tauri::State<'_, Shell>) -> Vec<String> {
 /// actually reached — validated and de-duplicated — so a field that was typed loosely is
 /// repainted with what the machine is really doing.
 #[tauri::command]
-fn set_remotes(app: AppHandle, aliases: Vec<String>) -> Result<Vec<String>, String> {
+fn set_remotes(
+    app: AppHandle,
+    webview: tauri::Webview,
+    aliases: Vec<String>,
+) -> Result<Vec<String>, String> {
+    webviews::from_canvas_page(&webview)?;
     let Some(shell) = app.try_state::<Shell>() else {
         return Err("the shell is not ready".to_owned());
     };

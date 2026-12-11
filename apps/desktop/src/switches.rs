@@ -30,9 +30,11 @@
 //! terminal is opened, and the panes page never sends or receives a project's folder: it
 //! names a tab, and the shell decides where that is.
 //!
-//! **Events carry nothing.** Both pages hold `core:default`, which includes emitting events
-//! to any target, so an event's payload could have come from the other page. Each page
-//! treats `panes-changed` as "ask again" and reads the state through its own command.
+//! **Events carry nothing.** Until N-WP26s both pages held `core:default`, which includes
+//! emitting events to any target, so an event's payload could have come from the other page.
+//! Neither may emit any more — each is granted listening and nothing else of Tauri's own
+//! (`capabilities/*.json`) — and the rule stays: each page treats `panes-changed` as "ask
+//! again" and reads the state through its own command.
 
 use std::path::Path;
 use std::sync::Mutex;
@@ -262,15 +264,11 @@ fn state(app: &AppHandle, refused: Option<&'static str>) -> PanesState {
 
 /// The second lock, as `panes.rs` has one: these commands answer the canvas's webview and
 /// no other, whatever a capability file says. N-WP27's two (`links.rs`) use it too.
+///
+/// N-WP26s: and only the page on the canvas server's exact origin in it
+/// (`webviews::from_canvas_page`), since the capability matches any loopback port.
 pub(crate) fn from_canvas(webview: &Webview) -> Result<(), String> {
-    if webview.label() == CANVAS {
-        Ok(())
-    } else {
-        Err(format!(
-            "the terminals' settings are the canvas's, not \"{}\"'s",
-            webview.label()
-        ))
-    }
+    crate::webviews::from_canvas_page(webview)
 }
 
 /// The three switches and the view, as they are.

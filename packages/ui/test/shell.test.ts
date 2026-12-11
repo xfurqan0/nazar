@@ -112,9 +112,11 @@ test('the boot page gets its own two commands and none of the canvas ones', () =
 
 test('the loopback origin is the one the capability grants', () => {
   // Without this file the canvas is a remote page with no IPC at all, and every feature
-  // in this suite would fail at run time while every test here still passed.
+  // in this suite would fail at run time while every test here still passed. N-WP26s:
+  // 127.0.0.1 only — the shell shows the canvas there and nowhere else, and holds every
+  // command to the server's exact port in Rust (`apps/desktop/src/webviews.rs`).
   const parsed = JSON.parse(capability) as { remote?: { urls?: string[] } };
-  assert.deepEqual(parsed.remote?.urls, ['http://127.0.0.1:*', 'http://localhost:*']);
+  assert.deepEqual(parsed.remote?.urls, ['http://127.0.0.1:*']);
 });
 
 test('the shell is detected and never assumed', () => {

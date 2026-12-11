@@ -62,8 +62,10 @@
 //! its size, minimum size, title and visibility stay where they always were; this module
 //! builds it from that entry.
 
-use nazar_shell::panes::canvas_may_navigate;
-use tauri::Url;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use nazar_shell::panes::{UrlParts, canvas_may_navigate, is_canvas_origin};
+use tauri::{AppHandle, Manager, Url, Webview};
 
 pub use platform::{build, canvas, close_panes, focus_panes, main_window, open_panes, show_view};
 
@@ -88,13 +90,103 @@ fn main_config(app: &tauri::App) -> tauri::Result<tauri::utils::config::WindowCo
         .ok_or(tauri::Error::WindowNotFound)
 }
 
-fn canvas_may_navigate_to(url: &Url) -> bool {
-    canvas_may_navigate(url.scheme(), url.host_str(), url.path())
+/* ------------------------------------------------------------------ *
+ * The canvas's origin, exactly (N-WP26s)
+ * ------------------------------------------------------------------ */
+
+/// The port of the canvas server this shell started or adopted, or none — before the first
+/// one is up, and while one is being restarted.
+///
+/// **Why the shell keeps it.** `capabilities/canvas.json` grants the canvas's commands to
+/// `http://127.0.0.1:*`: the port is only known at run time, and Tauri 2.11 can add a
+/// capability at run time but never take one away, while the port can change at run time —
+/// a restart for recording mode or the ssh aliases takes another one when the stored port
+/// is taken. So the pattern stays wide, and the exact origin is enforced here twice: the
+/// canvas's webview navigates nowhere else (`canvas_may_navigate`), and every canvas command
+/// checks the calling page's address against it (`switches::from_canvas`).
+#[derive(Default)]
+pub struct CanvasOrigin(AtomicU32);
+
+/// The server is up on `port`, or — `None` — it is gone or being restarted. Called before
+/// the canvas's webview is sent there.
+pub fn set_canvas_port(app: &AppHandle, port: Option<u16>) {
+    if let Some(origin) = app.try_state::<CanvasOrigin>() {
+        origin.0.store(port.map_or(0, u32::from), Ordering::SeqCst);
+    }
+}
+
+/// The canvas server's port now, if there is one.
+#[must_use]
+pub fn canvas_port(app: &AppHandle) -> Option<u16> {
+    let port = app.try_state::<CanvasOrigin>()?.0.load(Ordering::SeqCst);
+    u16::try_from(port).ok().filter(|port| *port != 0)
+}
+
+/// The address the canvas is shown from: built from the port, never taken from what the
+/// server printed, so the rule and the navigation cannot disagree about the host.
+#[must_use]
+pub fn canvas_url(port: u16) -> String {
+    format!("http://{}:{port}/", nazar_shell::panes::CANVAS_HOST)
+}
+
+/// A URL's parts, as the navigation rules read them.
+fn parts(url: &Url) -> UrlParts<'_> {
+    UrlParts {
+        scheme: url.scheme(),
+        host: url.host_str(),
+        port: url.port_or_known_default(),
+        path: url.path(),
+        has_credentials: !url.username().is_empty() || url.password().is_some(),
+    }
+}
+
+/// Whether `url` is the canvas this shell serves, exactly.
+#[must_use]
+pub fn is_canvas_url(app: &AppHandle, url: &Url) -> bool {
+    is_canvas_origin(&parts(url), canvas_port(app))
+}
+
+/// The second lock on every canvas command: the calling webview is the canvas's, and the
+/// page in it is on the canvas server's exact origin — not another local server's page that
+/// found its way into the webview, whatever a capability file says.
+pub fn from_canvas_page(webview: &Webview) -> Result<(), String> {
+    if webview.label() != CANVAS {
+        return Err(format!(
+            "this command is the canvas's, not \"{}\"'s",
+            webview.label()
+        ));
+    }
+    let url = webview
+        .url()
+        .map_err(|_| "the calling page's address could not be read".to_owned())?;
+    if is_canvas_url(webview.app_handle(), &url) {
+        Ok(())
+    } else {
+        Err("this command answers the canvas this application serves, and no other page".into())
+    }
+}
+
+/// A debug build's way to let the canvas's webview go anywhere, so the acceptance can put
+/// another server's page in it and show that page is refused every canvas command anyway
+/// (N-WP26s). **Read only by a debug build**; a release build never looks at it.
+pub const UNLOCK_NAVIGATION_VAR: &str = "NAZAR_ACCEPTANCE_CANVAS_GOES_ANYWHERE";
+
+fn navigation_unlocked() -> bool {
+    cfg!(debug_assertions)
+        && std::env::var_os(UNLOCK_NAVIGATION_VAR).is_some_and(|value| value == "1")
+}
+
+fn canvas_may_navigate_to(app: &AppHandle, url: &Url) -> bool {
+    if navigation_unlocked() {
+        eprintln!("nazar-desktop: the canvas's navigation rule is off for this debug run");
+        return true;
+    }
+    canvas_may_navigate(&parts(url), canvas_port(app))
 }
 
 /// Ask a rule, and say so on the console when it refuses: a navigation that silently does
 /// nothing is a bug report with no evidence in it.
-fn allowed(url: &Url, rule: fn(&Url) -> bool) -> bool {
+fn allowed(url: &Url, rule: impl Fn(&Url) -> bool) -> bool {
     let allowed = rule(url);
     if !allowed {
         eprintln!("nazar-desktop: refused to navigate a webview to {url}");
@@ -169,8 +261,9 @@ mod platform {
         let window = WindowBuilder::from_config(app, &main_config(app)?)?.build()?;
         let size = window.inner_size()?;
 
+        let handle = app.handle().clone();
         let builder = WebviewBuilder::new(CANVAS, WebviewUrl::App("index.html".into()))
-            .on_navigation(|url| allowed(url, canvas_may_navigate_to));
+            .on_navigation(move |url| allowed(url, |url| canvas_may_navigate_to(&handle, url)));
         let canvas = if runtime.enabled {
             window.add_child(builder, PhysicalPosition::new(0, 0), size)?
         } else {
@@ -402,6 +495,75 @@ mod platform {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PORT: u16 = 50_139;
+
+    fn may(url: &str, server: Option<u16>) -> bool {
+        let url = Url::parse(url).expect("a URL");
+        canvas_may_navigate(&parts(&url), server)
+    }
+
+    /// N-WP26s, read through the same URL parser the webview's navigation handler is given:
+    /// the canvas's webview goes to the boot page and to its own server's exact origin.
+    #[test]
+    fn the_canvas_webview_goes_to_its_own_server_and_nowhere_else() {
+        for allowed in [
+            "http://127.0.0.1:50139/",
+            "http://127.0.0.1:50139/index.html?demo=1",
+            "HTTP://127.0.0.1:50139/",
+            "http://tauri.localhost/",
+            "https://tauri.localhost/index.html",
+            "tauri://localhost/",
+        ] {
+            assert!(may(allowed, Some(PORT)), "{allowed}");
+        }
+        for refused in [
+            "http://127.0.0.1:50140/",
+            "http://127.0.0.1/",
+            "http://127.0.0.1:80/",
+            "http://localhost:50139/",
+            "http://LOCALHOST:50139/",
+            "https://127.0.0.1:50139/",
+            "http://[::1]:50139/",
+            "http://127.0.0.1:50139@evil.example/",
+            "http://evil.example@127.0.0.1:50139/",
+            "http://user:pass@127.0.0.1:50139/",
+            "http://127.0.0.1.evil.example:50139/",
+            "http://127.0.0.2:50139/",
+            "http://tauri.localhost/panes.html",
+            "http://tauri.localhost:50139/",
+            "https://github.com/xfurqan0/nazar",
+            "file:///C:/Windows/win.ini",
+            "data:text/html,<p>x</p>",
+            "javascript:alert(1)",
+            "about:blank",
+            "ws://127.0.0.1:50139/",
+        ] {
+            assert!(!may(refused, Some(PORT)), "{refused}");
+        }
+        // A trailing dot is the same IPv4 address to the parser, or refused: either way no
+        // other host gets in.
+        let dotted = Url::parse("http://127.0.0.1.:50139/").expect("a URL");
+        assert_eq!(
+            may(dotted.as_str(), Some(PORT)),
+            dotted.host_str() == Some("127.0.0.1"),
+            "{dotted}"
+        );
+        // Before the server is up, and while it is restarted: only the boot page.
+        assert!(!may("http://127.0.0.1:50139/", None));
+        assert!(may("http://tauri.localhost/", None));
+    }
+
+    #[test]
+    fn the_address_the_canvas_is_sent_to_is_the_one_it_may_go_to() {
+        assert!(may(&canvas_url(PORT), Some(PORT)));
+        assert_eq!(canvas_url(PORT), "http://127.0.0.1:50139/");
+    }
+}
+
 /* ------------------------------------------------------------------ *
  * Linux and macOS: the one webview window they always had
  * ------------------------------------------------------------------ */
@@ -420,8 +582,9 @@ mod platform {
     pub fn build(app: &App, _runtime: Runtime) -> tauri::Result<()> {
         let mut config = main_config(app)?;
         config.label = CANVAS.to_owned();
+        let handle = app.handle().clone();
         WebviewWindowBuilder::from_config(app, &config)?
-            .on_navigation(|url| allowed(url, canvas_may_navigate_to))
+            .on_navigation(move |url| allowed(url, |url| canvas_may_navigate_to(&handle, url)))
             .build()?;
         Ok(())
     }

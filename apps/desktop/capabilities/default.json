@@ -1,7 +1,12 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The boot page — the local page in `shell/`, shown while the canvas server is starting and left on screen when it never will. With no `remote` block this capability applies to the application's own origin and to nothing else, so the canvas served over http does not inherit it. Two commands, which are the two things this page does: read the boot state it paints, and hand the Node download address to the machine's browser. It opens no dialog, runs no shell command of its own, reads no file and reaches no network. THE TWO PLUGINS ARE NOT LISTED, AND THAT IS THE POINT: tauri-plugin-autostart is driven from Rust through this application's own get_autostart / set_autostart commands, and tauri-plugin-single-instance has no front end at all. Granting the webview autostart:default would hand it a registry write it never makes. SCOPED BY WEBVIEW (N-WP24): the boot page is shown in the webview labelled `canvas`, which the canvas then replaces, and the panes page is a local page too — a grant by window would hand it these two commands for nothing.",
+  "description": "The boot page — the local page in `shell/`, shown while the canvas server is starting and left on screen when it never will. With no `remote` block this capability applies to the application's own origin and to nothing else, so the canvas served over http does not inherit it. Two commands, which are the two things this page does: read the boot state it paints, and hand the Node download address to the machine's browser. It opens no dialog, runs no shell command of its own, reads no file and reaches no network. THE TWO PLUGINS ARE NOT LISTED, AND THAT IS THE POINT: tauri-plugin-autostart is driven from Rust through this application's own get_autostart / set_autostart commands, and tauri-plugin-single-instance has no front end at all. Granting the webview autostart:default would hand it a registry write it never makes. SCOPED BY WEBVIEW (N-WP24): the boot page is shown in the webview labelled `canvas`, which the canvas then replaces, and the panes page is a local page too — a grant by window would hand it these two commands for nothing. NOT core:default (N-WP26s): the boot page listens for boot-state and does nothing else of Tauri's own, so it keeps core:event:allow-listen and core:event:allow-unlisten and none of the tray, menu, window or emit permissions core:default carried; apps/desktop/src/panes.rs pins the list.",
   "webviews": ["canvas"],
-  "permissions": ["core:default", "allow-boot-state", "allow-open-download-page"]
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-boot-state",
+    "allow-open-download-page"
+  ]
 }

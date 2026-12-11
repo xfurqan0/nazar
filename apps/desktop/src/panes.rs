@@ -1196,6 +1196,86 @@ mod tests {
         );
     }
 
+    /// N-WP26s: each page holds exactly what it calls. `core:default` gave all three Tauri's
+    /// tray, menu, window, webview, image, path, app and resource commands and the right to
+    /// emit an event to any webview; each now holds listening, which it uses, and its own
+    /// commands. A permission added later is a change to this list, on purpose.
+    #[test]
+    fn each_page_holds_exactly_the_permissions_it_uses() {
+        let listen = ["core:event:allow-listen", "core:event:allow-unlisten"];
+        let expected: [(&str, Vec<String>); 3] = [
+            (
+                "default",
+                listen
+                    .iter()
+                    .copied()
+                    .chain(["allow-boot-state", "allow-open-download-page"])
+                    .map(str::to_owned)
+                    .collect(),
+            ),
+            (
+                "canvas",
+                listen
+                    .iter()
+                    .copied()
+                    .chain([
+                        "allow-shell-info",
+                        "allow-jump-to-session",
+                        "allow-get-autostart",
+                        "allow-set-autostart",
+                        "allow-get-task-text-off",
+                        "allow-set-task-text-off",
+                        "allow-get-remotes",
+                        "allow-set-remotes",
+                        "allow-get-panes",
+                        "allow-set-panes",
+                        "allow-set-tabs",
+                        "allow-set-sessions",
+                        "allow-show-in-panes",
+                    ])
+                    .map(str::to_owned)
+                    .collect(),
+            ),
+            (
+                "panes",
+                listen
+                    .iter()
+                    .map(|p| (*p).to_owned())
+                    .chain(COMMANDS.iter().map(|c| permission(c)))
+                    .collect(),
+            ),
+        ];
+        let found = capabilities();
+        assert_eq!(found.len(), expected.len(), "a capability nobody pinned");
+        for (identifier, permissions) in expected {
+            let (file, capability) = found
+                .iter()
+                .find(|(_, c)| c["identifier"] == identifier)
+                .unwrap_or_else(|| panic!("no {identifier} capability"));
+            let mut granted = grants(capability);
+            let mut wanted = permissions.clone();
+            granted.sort();
+            wanted.sort();
+            assert_eq!(granted, wanted, "{file}");
+            assert!(
+                granted
+                    .iter()
+                    .all(|p| !p.ends_with(":default") && !p.contains("emit")),
+                "{file}"
+            );
+        }
+        let canvas = &found
+            .iter()
+            .find(|(_, c)| c["identifier"] == "canvas")
+            .expect("canvas")
+            .1;
+        assert_eq!(
+            canvas["remote"]["urls"],
+            serde_json::json!(["http://127.0.0.1:*"]),
+            "the loopback address only: localhost is never where the canvas is shown"
+        );
+    }
+
     #[test]
     fn the_canvas_never_lists_a_pane_command() {
         for (file, capability) in capabilities() {
