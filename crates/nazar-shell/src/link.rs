@@ -3,7 +3,7 @@
 //! ```text
 //!   canvas ── set_sessions [{id, provider, pid, name, state, cwd?, startedAt?}] ──▶ read_sessions
 //!   shell  ── the panes' shells + one process snapshot ──▶ link ──▶ badges ──▶ the panes page
-//!                                                                └─▶ panes_with_agents (N-WP28)
+//!                                         links + the process tree ─┴─▶ would_end (N-WP28)
 //! ```
 //!
 //! The canvas knows the sessions and the shell knows the terminals; neither knows which
@@ -564,30 +564,131 @@ pub fn badges(links: &[Link], sessions: &[Session]) -> Vec<Badge> {
         .collect()
 }
 
-/// The agents a pane would end if it closed, for N-WP28's confirmation.
+/// One agent a pane would end if it closed (N-WP28).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Agent {
+    /// Which agent.
+    pub provider: Provider,
+    /// The card's name, for a session linked to the pane; `None` for an agent process found
+    /// under the pane that no card on the canvas is linked to.
+    pub name: Option<String>,
+}
+
+/// The agents a pane would end if it closed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaneAgents {
     /// The terminal.
     pub terminal: u32,
-    /// The names of the live sessions linked to it, waiting first, then the newest.
-    pub names: Vec<String>,
+    /// Its agents: the live sessions linked to it, waiting first, then the newest, and then
+    /// any agent process under it no card accounts for.
+    pub agents: Vec<Agent>,
 }
 
-/// Which panes have live sessions linked to them, with their names — what closing a pane or
-/// quitting has to name before it ends anything (N-WP28). A finished session is not live.
+/// Which panes have live sessions linked to them, with their providers and names. A
+/// finished session is not live.
 #[must_use]
 pub fn panes_with_agents(links: &[Link], sessions: &[Session]) -> Vec<PaneAgents> {
     by_terminal(links, sessions)
         .into_iter()
         .filter_map(|(terminal, list)| {
-            let names: Vec<String> = list
+            let agents: Vec<Agent> = list
                 .iter()
                 .filter(|s| s.activity != Activity::Done)
-                .map(|s| s.name.clone())
+                .map(|s| Agent {
+                    provider: s.provider,
+                    name: Some(s.name.clone()),
+                })
                 .collect();
-            (!names.is_empty()).then_some(PaneAgents { terminal, names })
+            (!agents.is_empty()).then_some(PaneAgents { terminal, agents })
         })
         .collect()
+}
+
+/// Whether a process's file name is Claude Code's own executable: `claude.exe`, or `claude`
+/// off Windows. An npm install runs `node.exe` under a `claude.cmd` shim, which no name tells
+/// from any other Node program — that one is found only through its card.
+#[must_use]
+pub fn is_claude_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    lower.strip_suffix(".exe").unwrap_or(&lower) == "claude"
+}
+
+fn agent_named(name: &str) -> Option<Provider> {
+    if is_claude_name(name) {
+        Some(Provider::Claude)
+    } else if is_codex_name(name) {
+        Some(Provider::Codex)
+    } else {
+        None
+    }
+}
+
+/// What closing `terminals` would end — the confirmation N-WP28 asks before it ends
+/// anything, **decided here from the process tree and never by a page**.
+///
+/// Two sources, so neither has to be complete:
+///
+/// 1. **the links** ([`panes_with_agents`]): a live session linked to the pane, named by its
+///    provider and its card's name;
+/// 2. **the process tree**: a process named like Claude Code's or Codex's executable under
+///    the pane's shell — the topmost of its kind in its branch, younger than the shell, the
+///    shell still the one spawned — that the links do not already account for. It catches
+///    an agent the canvas has no card for: one started a moment ago, or while the canvas
+///    was not loaded. It is named by its provider alone.
+///
+/// A pane with neither ends nothing, and is not in the answer. `terminals` is the panes
+/// asked about, in any order; the answer is in that order.
+#[must_use]
+pub fn would_end(
+    terminals: &[u32],
+    links: &[Link],
+    sessions: &[Session],
+    shells: &[PaneShell],
+    table: &ProcessTable,
+    created_ms: &dyn Fn(u32) -> Option<u64>,
+) -> Vec<PaneAgents> {
+    let linked = panes_with_agents(links, sessions);
+    let mut answer = Vec::new();
+    for &terminal in terminals {
+        let mut agents: Vec<Agent> = linked
+            .iter()
+            .find(|pane| pane.terminal == terminal)
+            .map(|pane| pane.agents.clone())
+            .unwrap_or_default();
+        if let Some(shell) = shells.iter().find(|shell| shell.terminal == terminal)
+            && created_ms(shell.pid) == Some(shell.created_ms)
+        {
+            for provider in [Provider::Claude, Provider::Codex] {
+                let running = descendants(table, shell.pid)
+                    .into_iter()
+                    .filter(|row| agent_named(&row.name) == Some(provider))
+                    .filter(|row| {
+                        created_ms(row.pid).is_some_and(|created| created >= shell.created_ms)
+                    })
+                    .filter(|row| {
+                        // The topmost of its kind: Claude Code and Codex start helpers of
+                        // their own name under themselves.
+                        !ancestors_within(table, row.pid, LINK_DEPTH)
+                            .iter()
+                            .skip(1)
+                            .take_while(|step| step.row.pid != shell.pid)
+                            .any(|step| agent_named(&step.row.name) == Some(provider))
+                    })
+                    .count();
+                let named = agents.iter().filter(|a| a.provider == provider).count();
+                for _ in named..running {
+                    agents.push(Agent {
+                        provider,
+                        name: None,
+                    });
+                }
+            }
+        }
+        if !agents.is_empty() {
+            answer.push(PaneAgents { terminal, agents });
+        }
+    }
+    answer
 }
 
 #[cfg(test)]
@@ -1132,14 +1233,165 @@ mod tests {
                 terminal: 5,
             },
         ];
+        let named = |name: &str| Agent {
+            provider: Provider::Claude,
+            name: Some(name.to_owned()),
+        };
         assert_eq!(
             panes_with_agents(&links, &sessions),
             [PaneAgents {
                 terminal: 2,
-                names: vec!["name-b".to_owned(), "name-a".to_owned()],
+                agents: vec![named("name-b"), named("name-a")],
             }],
             "a finished session and a session nobody knows name nothing"
         );
+    }
+
+    /* ---- N-WP28: what closing a pane or quitting would end ----------- */
+
+    /// Two panes: one with a linked Claude, one with a `claude.exe` and a `codex.exe` nobody
+    /// has a card for — Codex with a helper of its own name under it — and a plain pane.
+    ///
+    /// ```text
+    ///   200 pwsh.exe   pane 1 (t=2000)
+    ///     210 node.exe            (t=3000)   linked session "s1" (an npm Claude)
+    ///   300 pwsh.exe   pane 2 (t=2500)
+    ///     310 claude.exe          (t=4000)   no card
+    ///     320 codex.exe           (t=4100)   no card
+    ///       321 codex.exe         (t=4200)   its helper
+    ///   400 pwsh.exe   pane 3 (t=2600)
+    ///     410 ping.exe            (t=4300)
+    ///   500 pwsh.exe   pane 4 (t=2700)
+    ///     510 claude.exe          (t=100)    older than the shell: a reused parent id
+    /// ```
+    fn ending_machine() -> (ProcessTable, HashMap<u32, u64>, Vec<PaneShell>) {
+        let rows = [
+            (200, 1, "pwsh.exe", 2000),
+            (210, 200, "node.exe", 3000),
+            (300, 1, "pwsh.exe", 2500),
+            (310, 300, "claude.exe", 4000),
+            (320, 300, "codex.exe", 4100),
+            (321, 320, "codex.exe", 4200),
+            (400, 1, "pwsh.exe", 2600),
+            (410, 400, "PING.EXE", 4300),
+            (500, 1, "pwsh.exe", 2700),
+            (510, 500, "claude.exe", 100),
+        ];
+        let table = ProcessTable::from_rows(
+            rows.iter()
+                .map(|(p, pp, n, _)| ProcessRow::new(*p, *pp, *n)),
+        );
+        let born = rows.iter().map(|(p, _, _, t)| (*p, *t)).collect();
+        let shells = [
+            (1, 200, 2000),
+            (2, 300, 2500),
+            (3, 400, 2600),
+            (4, 500, 2700),
+        ]
+        .iter()
+        .map(|(terminal, pid, created_ms)| PaneShell {
+            terminal: *terminal,
+            pid: *pid,
+            created_ms: *created_ms,
+            folder: None,
+        })
+        .collect();
+        (table, born, shells)
+    }
+
+    #[test]
+    fn closing_names_a_linked_card_and_an_agent_process_no_card_accounts_for() {
+        let (table, born, shells) = ending_machine();
+        let created = |pid: u32| born.get(&pid).copied();
+        let sessions = [Session {
+            name: "my card".into(),
+            ..claude("s1", 210, Some(3000))
+        }];
+        let links = [Link {
+            session: "s1".into(),
+            terminal: 1,
+        }];
+        let ends = would_end(
+            &[3, 2, 1, 4, 9],
+            &links,
+            &sessions,
+            &shells,
+            &table,
+            &created,
+        );
+        assert_eq!(
+            ends,
+            [
+                PaneAgents {
+                    terminal: 2,
+                    agents: vec![
+                        Agent {
+                            provider: Provider::Claude,
+                            name: None
+                        },
+                        Agent {
+                            provider: Provider::Codex,
+                            name: None
+                        },
+                    ],
+                },
+                PaneAgents {
+                    terminal: 1,
+                    agents: vec![Agent {
+                        provider: Provider::Claude,
+                        name: Some("my card".into())
+                    }],
+                },
+            ],
+            "a plain pane, a reused parent id and a pane nobody has end nothing; Codex's helper is not a second Codex"
+        );
+    }
+
+    #[test]
+    fn a_linked_card_is_not_counted_twice_by_its_own_process() {
+        let (table, born, shells) = ending_machine();
+        let created = |pid: u32| born.get(&pid).copied();
+        let sessions = [Session {
+            name: "native".into(),
+            ..claude("s2", 310, Some(4000))
+        }];
+        let links = [Link {
+            session: "s2".into(),
+            terminal: 2,
+        }];
+        let ends = would_end(&[2], &links, &sessions, &shells, &table, &created);
+        assert_eq!(ends.len(), 1);
+        assert_eq!(
+            ends[0].agents,
+            [
+                Agent {
+                    provider: Provider::Claude,
+                    name: Some("native".into())
+                },
+                Agent {
+                    provider: Provider::Codex,
+                    name: None
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_pane_whose_shell_is_not_the_one_spawned_ends_only_what_is_linked() {
+        let (table, born, mut shells) = ending_machine();
+        let created = |pid: u32| born.get(&pid).copied();
+        shells[1].created_ms = 1; // pane 2's pid now belongs to another process
+        assert!(would_end(&[2], &[], &[], &shells, &table, &created).is_empty());
+    }
+
+    #[test]
+    fn the_agent_names_are_the_executables_and_not_their_helpers() {
+        for yes in ["claude.exe", "CLAUDE.EXE", "claude"] {
+            assert!(is_claude_name(yes), "{yes}");
+        }
+        for no in ["claude-code.exe", "node.exe", "claudes.exe", "codex.exe"] {
+            assert!(!is_claude_name(no), "{no}");
+        }
     }
 
     #[test]

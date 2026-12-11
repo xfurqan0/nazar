@@ -23,7 +23,11 @@
 //!    agent in front of the shell.
 //! 6. **How is the window shared?** [`views`] holds N-WP26's view, agent and focus rules.
 //! 7. **Which pane does a session run in?** [`link`] holds N-WP27's answer: the process
-//!    tree for Claude, folder and start time for Codex, and what a linked pane shows.
+//!    tree for Claude, folder and start time for Codex, and what a linked pane shows — and
+//!    since N-WP28, which agents closing a pane or quitting would end.
+//! 8. **What is remembered, and how a quit asks first?** [`arrangement`] holds N-WP28's
+//!    stored grid — the tree, its ratios and each terminal's folder, read as untrusted
+//!    input — and [`quit`] the rule for a quit that has something to end.
 //!
 //! Keeping them here rather than in `apps/desktop` is not tidiness. It is what lets the
 //! whole of the jump ladder's reasoning be tested with fake data — a hand-written process
@@ -34,10 +38,12 @@
 
 #![forbid(unsafe_code)]
 
+pub mod arrangement;
 pub mod link;
 pub mod node;
 pub mod panes;
 pub mod proc;
+pub mod quit;
 pub mod rank;
 pub mod tabs;
 pub mod views;
