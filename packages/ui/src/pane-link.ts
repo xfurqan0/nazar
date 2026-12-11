@@ -6,8 +6,7 @@
  * tree, a Codex by its folder and its start time. The shell knows the terminals and not the
  * sessions, so the canvas tells it — and this is everything it tells:
  *
- * - **only live, local sessions.** Nothing while a history tree is on screen, and never a
- *   session read off another machine (`host`), whose pid and folder mean nothing here;
+ * - **only live sessions.** Nothing while a history tree is on screen;
  * - **only the two providers that can be linked**, Claude Code by its pid and Codex by
  *   its folder and start time;
  * - per session: its id, provider and pid, **the card's name** — the person's rename
@@ -36,7 +35,6 @@ export interface PaneSessionLike extends SessionActivityLike {
   readonly provider: string;
   readonly pid: number;
   readonly cwd?: string;
-  readonly host?: string;
   readonly startedAt?: number;
 }
 
@@ -70,7 +68,6 @@ export function shellSessions(
   const out: ShellSession[] = [];
   for (const session of sessions) {
     if (out.length >= MAX_SHELL_SESSIONS) break;
-    if (session.host !== undefined) continue;
     const provider = session.provider;
     if (provider !== 'claude' && provider !== 'codex') continue;
     if (provider === 'claude' && !(Number.isSafeInteger(session.pid) && session.pid > 0)) continue;

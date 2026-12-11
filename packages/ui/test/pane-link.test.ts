@@ -1,6 +1,6 @@
 /**
  * N-WP27: what the canvas tells the desktop shell about its sessions, so the shell can link
- * each one to the terminal pane it runs in. The rules that keep it to live, local metadata
+ * each one to the terminal pane it runs in. The rules that keep it to live metadata
  * are tested here as a table; the link itself is `crates/nazar-shell/src/link.rs`'s.
  */
 import assert from 'node:assert/strict';
@@ -71,10 +71,6 @@ test('a Codex session is sent with its redacted folder and start time, and no pi
   });
 });
 
-test('a session from another machine is never sent', () => {
-  assert.deepEqual(shellSessions([session({ id: 'r', host: 'laptop' })], {}, NOW), []);
-});
-
 test('a history tree sends nothing', () => {
   assert.deepEqual(shellSessions([session({ id: 'h' })], {}, NOW, true), []);
 });
@@ -82,7 +78,7 @@ test('a history tree sends nothing', () => {
 test('a provider that cannot be linked, and a Claude card with no process, are not sent', () => {
   const sent = shellSessions(
     [
-      session({ id: 'hermes', provider: 'hermes', pid: 0 }),
+      session({ id: 'other', provider: 'other', pid: 0 }),
       session({ id: 'nopid', pid: 0 }),
       session({ id: 'odd', pid: 1.5 }),
       session({ id: 'ok' }),
