@@ -169,6 +169,28 @@ export function previewScale(committed: PaneFit, body: Size): number {
   return Math.max(0, Math.min(committed.scale, body.w / committed.box.w, body.h / committed.box.h));
 }
 
+/**
+ * N-WP26: the box a terminal of `pty` draws in, before any scale — its cells and the inset.
+ * What a terminal shown outside its own tab is drawn at.
+ */
+export function ptyBox(pty: PtySize, metrics: Metrics): Size {
+  return {
+    w: pty.cols * metrics.cell.w + metrics.inset.w,
+    h: pty.rows * metrics.cell.h + metrics.inset.h,
+  };
+}
+
+/**
+ * N-WP26: how a terminal is drawn in a tab that is not its own — on All, for a terminal
+ * opened in a project tab. Its pseudo-terminal has one size and it is its own tab's
+ * (`docs/PANES.md`, answer 4), so here it is never reflowed: its box is drawn shrunk to fit
+ * the slot, and never enlarged.
+ */
+export function foreignScale(box: Size, body: Size): number {
+  if (!(box.w > 0) || !(box.h > 0)) return 0;
+  return Math.max(0, Math.min(1, body.w / box.w, body.h / box.h));
+}
+
 /* ------------------------------------------------------------------ *
  * Where the borders are grabbed
  * ------------------------------------------------------------------ */
@@ -395,12 +417,18 @@ interface Drag {
  * Zoom shows one terminal over the whole grid. The others are hidden and keep running at
  * the size they had: a hidden terminal is never resized, so unzooming resizes only the
  * one that was zoomed (and anything the box changed meanwhile).
+ *
+ * **Foreign panes (N-WP26).** The All tab's grid holds every terminal, and most of them
+ * belong to another tab, whose grid decides their size. Such a pane is *foreign* here: it
+ * is laid out like any other, and never told anything — no commit resizes it, whatever
+ * happens to this grid. It becomes this grid's own when its tab goes ({@link adopt}).
  */
 export class GridModel {
   private current: PaneTab = EMPTY_PANE_TAB;
   private zoomedId: string | null = null;
   private drag: Drag | null = null;
   private readonly sizes = new Map<string, PtySize>();
+  private readonly foreign = new Set<string>();
 
   constructor(
     private area: Rect,
@@ -444,6 +472,11 @@ export class GridModel {
   /** The size a pseudo-terminal was last told, if it was. */
   told(id: string): PtySize | undefined {
     return this.sizes.get(id);
+  }
+
+  /** Whether a pane belongs to another tab's grid, which sizes it (N-WP26). */
+  isForeign(id: string): boolean {
+    return this.foreign.has(id);
   }
 
   /** Every visible pane: all of them, or the zoomed one over the whole box. */
@@ -496,14 +529,25 @@ export class GridModel {
    * new terminal's size comes back in `opened`, and counts as told: the shell opens it at
    * that size, so it is not resized again.
    */
-  add(id: string): Committed & { readonly opened: PtySize } {
+  add(id: string, { foreign = false }: { readonly foreign?: boolean } = {}): Committed & { readonly opened: PtySize } {
     this.cancelDrag();
     this.zoomedId = null;
     this.current = addPane(this.current, id, this.area, this.floor);
     const fit = this.placed().get(id)?.fit ?? fitPane(this.area, this.measured);
     const opened = { cols: fit.cols, rows: fit.rows };
-    this.sizes.set(id, opened);
+    if (foreign) this.foreign.add(id);
+    else this.sizes.set(id, opened);
     return { opened, ...this.commit() };
+  }
+
+  /**
+   * A foreign pane becomes this grid's own — its tab went (N-WP26). `told` is the size its
+   * pseudo-terminal already has, so it is resized only if this grid gives it another.
+   */
+  adopt(id: string, told: PtySize | undefined): Committed {
+    if (!this.foreign.delete(id)) return { resizes: [] };
+    if (told !== undefined) this.sizes.set(id, told);
+    return this.commit();
   }
 
   /** A terminal closed: automatic re-tiles, manual gives the space to the neighbour. */
@@ -512,6 +556,7 @@ export class GridModel {
     if (this.zoomedId === id) this.zoomedId = null;
     this.current = closePane(this.current, id, this.area, this.floor);
     this.sizes.delete(id);
+    this.foreign.delete(id);
     return this.commit();
   }
 
@@ -554,11 +599,12 @@ export class GridModel {
 
   /**
    * Tell the pseudo-terminals whose size changed, once each. Hidden terminals are left at
-   * the size they have.
+   * the size they have, and foreign ones are never told: their own tab sizes them.
    */
   commit(): Committed {
     const resizes: Resize[] = [];
     for (const [id, { fit }] of this.placed()) {
+      if (this.foreign.has(id)) continue;
       const was = this.sizes.get(id);
       if (was !== undefined && was.cols === fit.cols && was.rows === fit.rows) continue;
       this.sizes.set(id, { cols: fit.cols, rows: fit.rows });
