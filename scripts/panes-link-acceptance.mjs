@@ -624,8 +624,14 @@ async function main() {
     check('killing the stand-in removes its link', ms !== null, results.unlink);
   }
   {
-    const c0 = Date.now();
+    // N-WP28: the pane's stand-in is a live, linked session, so closing it asks first and
+    // names the card; the question is answered with its own button.
     await click(app, panes, `.pane[data-key="${p2.key}"] .pane__close`);
+    const asked = await until(async () => (await snap(app, panes)).asking, 10000, 50);
+    results.unlink.asked = asked;
+    check('closing a pane with a linked session asks first, naming its card', asked?.kind === 'close' && asked.agents.some((line) => /Claude Code/u.test(line) && /beta/u.test(line)), asked);
+    const c0 = Date.now();
+    await click(app, panes, '#ask-end');
     const ms = await until(async () => {
       const s = await snap(app, panes);
       return s.terminals.every((t) => t.key !== p2.key) && !s.links.some((l) => l.terminal === p2.id) ? Date.now() - c0 : null;
@@ -643,9 +649,14 @@ async function main() {
     results.cost = { passes: all.length, snapshotUs: spread(busy.map((p) => p.snapshotUs)), passUs: spread(busy.map((p) => p.passUs)), processes: spread(busy.map((p) => p.processes)) };
     check('the cost of a link pass was measured', busy.length > 0, results.cost);
     const text = consoleText(app);
-    const config = JSON.stringify(desktopJson(app));
+    // N-WP28: desktop.json now remembers each terminal's folder in `panesArrangement` — the
+    // project tab's own folder, on purpose. Nothing of a session may be anywhere in the file.
+    const { panesArrangement, ...rest } = desktopJson(app) ?? {};
+    const config = JSON.stringify(rest);
+    const arranged = JSON.stringify(panesArrangement ?? null);
     const leaked = ['alpha', 'beta', 'gamma', 'renamed', sessionA, sessionB, 'proj a'].filter((word) => text.includes(word) || config.includes(word));
-    check('no name, session id or folder reached the build\u2019s console or desktop.json', leaked.length === 0, leaked);
+    const inArrangement = ['alpha', 'beta', 'gamma', 'renamed', sessionA, sessionB].filter((word) => arranged.includes(word));
+    check('no name, session id or folder reached the build\u2019s console or desktop.json', leaked.length === 0 && inArrangement.length === 0, { leaked, inArrangement });
   }
 }
 

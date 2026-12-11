@@ -118,21 +118,25 @@ export function endOwn(pid) {
 /**
  * Start the build hidden, with a throwaway `NAZAR_HOME` under `scratch` and WebView2's
  * DevTools on a free port, and connect to it.
+ *
+ * N-WP28: `hidden: false` starts it with its window shown, as a person's start does — the
+ * only start whose grid is on screen, and so the only one that brings an arrangement back.
+ * `home` names the settings folder, so a second start can read what the first one wrote.
  */
-export async function launch(exe, scratch, name, extraArgs, { cwd = scratch, env = {}, unset = [] } = {}) {
+export async function launch(exe, scratch, name, extraArgs, { cwd = scratch, env = {}, unset = [], hidden = true, home: homeName = name } = {}) {
   // Variables the build must not inherit from whatever started this script (N-WP26s's shim
   // check needs `NoDefaultCurrentDirectoryInExePath` absent, as it is on a default Windows).
   const inherited = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !unset.some((gone) => gone.toLowerCase() === key.toLowerCase())),
   );
   const port = await freePort();
-  const home = path.join(scratch, `home-${name}`);
+  const home = path.join(scratch, `home-${homeName}`);
   mkdirSync(home, { recursive: true });
   const outFile = path.join(scratch, `${name}.out.txt`);
   const errFile = path.join(scratch, `${name}.err.txt`);
   const out = openSync(outFile, 'w');
   const err = openSync(errFile, 'w');
-  const child = spawn(exe, ['--hidden', ...extraArgs], {
+  const child = spawn(exe, [...(hidden ? ['--hidden'] : []), ...extraArgs], {
     cwd,
     env: {
       ...inherited,
