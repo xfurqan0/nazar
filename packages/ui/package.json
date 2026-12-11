@@ -17,9 +17,6 @@
     "./theme.sepia.json": "./theme.sepia.json",
     "./theme.midnight.json": "./theme.midnight.json"
   },
-  "dependencies": {
-    "@nazar/core": "*"
-  },
   "files": [
     "dist",
     "theme.nazar.json",
