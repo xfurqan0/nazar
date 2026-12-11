@@ -89,6 +89,20 @@ body {
   flex: 1 1 auto;
 }
 
+/* N-WP26: the window's three views, in the desktop shell with its terminals on. */
+.nz-bar__views {
+  flex: 0 0 auto;
+}
+
+.nz-bar__views[hidden] {
+  display: none;
+}
+
+.nz-bar__views .nz-segment__option {
+  padding: 3px 9px;
+  white-space: nowrap;
+}
+
 .nz-counts {
   color: var(--nz-text-muted);
   font-size: var(--nz-size-sm);

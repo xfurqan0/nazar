@@ -128,6 +128,42 @@
 
       <span class="nz-bar__spacer"></span>
 
+      <!--
+        N-WP26: the window's three views, when the desktop shell's terminals module is on —
+        the canvas alone, the canvas and the terminals side by side, the terminals alone.
+        The grid has the same three in its own bar. Hidden in a browser, on a shell without
+        the module, and while the module is off; `app.ts` paints it from the shell's answer.
+      -->
+      <div
+        id="panes-view"
+        class="nz-segment nz-bar__views"
+        role="group"
+        data-nz-label="bar.panesView"
+        hidden
+      >
+        <button
+          type="button"
+          class="nz-segment__option"
+          data-view="canvas"
+          data-nz-t="bar.panesView.canvas"
+          data-nz-title="bar.panesView.canvasTitle"
+        ></button>
+        <button
+          type="button"
+          class="nz-segment__option"
+          data-view="split"
+          data-nz-t="bar.panesView.split"
+          data-nz-title="bar.panesView.splitTitle"
+        ></button>
+        <button
+          type="button"
+          class="nz-segment__option"
+          data-view="grid"
+          data-nz-t="bar.panesView.grid"
+          data-nz-title="bar.panesView.gridTitle"
+        ></button>
+      </div>
+
       <div id="counts" class="nz-counts"></div>
       <div
         id="conn"
@@ -414,6 +450,50 @@
                   />
                 </label>
                 <p class="nz-about__line" data-nz-t="settings.remotesNote"></p>
+                <!--
+                  N-WP26: the terminals module, where the shell has it (Windows). Three
+                  switches, all off on install: the module itself, which puts real
+                  terminals in this window, and the two that start an agent in every new
+                  terminal — one setting underneath, so turning one on turns the other
+                  off. The note under them is the sentence the design asked for: with
+                  either on, Nazar starts agents and not only shells.
+                -->
+                <div id="panes-group" class="nz-settings__slot" hidden>
+                  <button
+                    id="panes-toggle"
+                    type="button"
+                    class="nz-switch"
+                    role="switch"
+                    aria-checked="false"
+                  >
+                    <span class="nz-switch__label" data-nz-t="settings.panes"></span>
+                    <span class="nz-switch__track" aria-hidden="true"></span>
+                  </button>
+                  <p class="nz-about__line" data-nz-t="settings.panesNote"></p>
+                  <div id="panes-agents" class="nz-settings__slot" hidden>
+                    <button
+                      id="panes-claude-toggle"
+                      type="button"
+                      class="nz-switch"
+                      role="switch"
+                      aria-checked="false"
+                    >
+                      <span class="nz-switch__label" data-nz-t="settings.panesClaude"></span>
+                      <span class="nz-switch__track" aria-hidden="true"></span>
+                    </button>
+                    <button
+                      id="panes-codex-toggle"
+                      type="button"
+                      class="nz-switch"
+                      role="switch"
+                      aria-checked="false"
+                    >
+                      <span class="nz-switch__label" data-nz-t="settings.panesCodex"></span>
+                      <span class="nz-switch__track" aria-hidden="true"></span>
+                    </button>
+                    <p class="nz-about__line" data-nz-t="settings.panesAgentsNote"></p>
+                  </div>
+                </div>
               </div>
               <!-- `web/projects.ts` puts the auto-create switch here: the list it
                    belongs to is in the drawer, but the rule is a setting. -->

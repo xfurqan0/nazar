@@ -34,6 +34,39 @@ export interface ShellInfo {
    * sentence — see {@link jumpBlockedKey}.
    */
   readonly jumpBlocker?: string | null;
+  /**
+   * N-WP26: whether this shell has the terminals module — Windows, until N-WP29. Absent
+   * from an older shell, which the canvas reads as "no": nothing is drawn for a feature the
+   * machine cannot answer for.
+   */
+  readonly panesSupported?: boolean;
+}
+
+/** The terminals module's state. Mirrors `PanesState` in `apps/desktop/src/switches.rs`. */
+export interface PanesState {
+  readonly supported: boolean;
+  readonly enabled: boolean;
+  readonly agent: 'none' | 'claude' | 'codex';
+  readonly view: 'canvas' | 'split' | 'grid';
+  /** Terminals open or opening. */
+  readonly open: number;
+  /** Why the change asked for was not made: `terminals-open`. */
+  readonly refused?: string | null;
+}
+
+/** A change to the terminals module; what is left out stays as it is. */
+export interface PanesChange {
+  readonly enabled?: boolean;
+  readonly agent?: PanesState['agent'];
+  readonly view?: PanesState['view'];
+}
+
+/** One canvas tab as the shell is told it: the root exactly as the canvas has it. */
+export interface ShellTab {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: string;
+  readonly root?: string;
 }
 
 /** What rung (b) found. Mirrors `TabOutcome` in `apps/desktop/src/jump.rs`. */
@@ -66,6 +99,9 @@ interface TauriGlobal {
   readonly core?: {
     invoke(command: string, args?: Record<string, unknown>): Promise<unknown>;
   };
+  readonly event?: {
+    listen(event: string, handler: () => void): Promise<unknown>;
+  };
 }
 
 declare global {
@@ -87,14 +123,17 @@ export class Shell {
     args?: Record<string, unknown>,
   ) => Promise<unknown>;
 
-  private constructor(invoke: TauriGlobal['core']) {
+  private readonly events: TauriGlobal['event'];
+
+  private constructor(invoke: TauriGlobal['core'], events: TauriGlobal['event']) {
     this.invoke = invoke!.invoke.bind(invoke);
+    this.events = events;
   }
 
   /** The shell hosting this page, or `undefined` in a browser. */
   static detect(host: Window = window): Shell | undefined {
     const core = host.__TAURI__?.core;
-    return typeof core?.invoke === 'function' ? new Shell(core) : undefined;
+    return typeof core?.invoke === 'function' ? new Shell(core, host.__TAURI__?.event) : undefined;
   }
 
   private async call<T>(command: string, args?: Record<string, unknown>): Promise<T | undefined> {
@@ -174,6 +213,34 @@ export class Shell {
    */
   setRemotes(aliases: readonly string[]): Promise<readonly string[] | undefined> {
     return this.call<string[]>('set_remotes', { aliases: [...aliases] });
+  }
+
+  /** N-WP26: the terminals module's switch, its two agent switches and its view. */
+  panes(): Promise<PanesState | undefined> {
+    return this.call<PanesState>('get_panes');
+  }
+
+  /**
+   * Change any of them; resolves with what they are **now**. Turning the module off while
+   * a terminal is open is refused — `refused: 'terminals-open'` — and the answer says so
+   * rather than ending somebody's work.
+   */
+  setPanes(change: PanesChange): Promise<PanesState | undefined> {
+    return this.call<PanesState>('set_panes', { ...change });
+  }
+
+  /**
+   * N-WP26: tell the shell the tabs and which one is active, so a terminal opened in a
+   * project tab starts in that project's folder. The roots are the ones this page already
+   * has — what the wire carried, home collapsed and long paths cut — and nothing more.
+   */
+  setTabs(active: string, tabs: readonly ShellTab[]): Promise<void> {
+    return this.call<undefined>('set_tabs', { active, tabs: tabs.map((tab) => ({ ...tab })) }).then(() => {});
+  }
+
+  /** Call `handler` whenever the shell says the terminals module changed. */
+  onPanesChanged(handler: () => void): void {
+    void this.events?.listen('panes-changed', () => handler()).catch(() => {});
   }
 }
 

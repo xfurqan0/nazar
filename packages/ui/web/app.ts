@@ -167,6 +167,7 @@ import { catalogs } from './locales.ts';
 import { UsagePanel } from './quota.ts';
 import { fillSegment, paintSwitch, SettingsPanel } from './settings.ts';
 import { jumpBlockedKey, jumpHint, jumpNeedsShell, Shell } from './shell.ts';
+import type { PanesChange, PanesState } from './shell.ts';
 import { Sidebar } from './sidebar.ts';
 import { armSoundUnlock, createSoundPlayer } from './sound.ts';
 import { CanvasMenu, CardMenu, LinkMenu, TabBar } from './tabbar.ts';
@@ -749,6 +750,13 @@ function start(): void {
   const recordingButton = element<HTMLButtonElement>('recording-toggle');
   // N-WP17a: the one line of ssh aliases the shell hands to the child server.
   const remotesField = element<HTMLInputElement>('remotes-field');
+  // N-WP26: the terminals module's three switches, and the window's views in the top bar.
+  const panesGroup = element<HTMLElement>('panes-group');
+  const panesButton = element<HTMLButtonElement>('panes-toggle');
+  const panesAgents = element<HTMLElement>('panes-agents');
+  const panesClaudeButton = element<HTMLButtonElement>('panes-claude-toggle');
+  const panesCodexButton = element<HTMLButtonElement>('panes-codex-toggle');
+  const panesView = element<HTMLElement>('panes-view');
   const linkMenuRoot = element<HTMLDivElement>('linkmenu');
   // N-WP12: the drawer's two views, the gear that swaps them, and the slot the
   // folder-tab rule sits in now that it is a setting rather than a list row.
@@ -962,8 +970,20 @@ function start(): void {
    */
   let restartStream = (): void => {};
 
+  /*
+   * N-WP26: tell the desktop shell the tabs and which one is active, so a terminal opened
+   * in a project tab starts in that project's folder. A no-op in a browser and on a shell
+   * without the terminals module; filled in by the desktop block below, like
+   * `restartStream` above. Every change to the tabs passes through `saveTabs`, so this is
+   * the one place it has to be called from.
+   */
+  let tellShellTabs = (): void => {};
+
   const saveLayout = (): void => writeLayout(storage, layout);
-  const saveTabs = (): void => writeTabs(storage, tabs);
+  const saveTabs = (): void => {
+    writeTabs(storage, tabs);
+    tellShellTabs();
+  };
   const saveNotes = (): void => writeNotes(storage, notes);
   const saveNames = (): void => writeNames(storage, names);
 
@@ -1212,6 +1232,8 @@ function start(): void {
         jumpBlocked = jumpSupported ? undefined : jumpBlockedKey(info.jumpBlocker);
         if (jumpBlocked !== undefined) setRichKey(shellAbout, jumpBlocked);
         shellAbout.hidden = !jumpSupported && jumpBlocked === undefined;
+        // N-WP26: the terminals module, where the shell has it.
+        if (info.panesSupported === true) startPanes();
       }
       return shell.autostart();
     }).then((enabled) => {
@@ -1321,6 +1343,88 @@ function start(): void {
       commitRemotes();
     });
     remotesField.addEventListener('blur', commitRemotes);
+
+    /*
+     * N-WP26: the terminals module — three switches and the window's views.
+     *
+     * Drawn only where the shell says it has the module (Windows, until N-WP29), and
+     * painted from the machine's answer, never from what was asked: turning the module off
+     * while a terminal is open is refused, and the switch stays on with a hint saying why.
+     * The two agent switches are one setting in the shell, so turning `claude` on turns
+     * `codex` off and the repaint shows it. The view control in the top bar is shown only
+     * while the module is on; the grid page has the same three in its own bar, and the
+     * shell's `panes-changed` event is how a change made there reaches this page — it
+     * carries nothing, and the page asks again.
+     */
+    function startPanes(): void {
+      if (shell === undefined) return;
+      const host = shell;
+      let panes: PanesState | undefined;
+      const paintPanes = (state: PanesState | undefined): void => {
+        panes = state;
+        const shown = state !== undefined && state.supported;
+        panesGroup.hidden = !shown;
+        panesView.hidden = !shown || !state.enabled;
+        if (!shown) return;
+        paintSwitch(panesButton, state.enabled);
+        panesAgents.hidden = !state.enabled;
+        paintSwitch(panesClaudeButton, state.agent === 'claude');
+        paintSwitch(panesCodexButton, state.agent === 'codex');
+        for (const button of panesView.querySelectorAll<HTMLButtonElement>('[data-view]')) {
+          const on = button.dataset['view'] === state.view;
+          setClass(button, 'is-current', on);
+          button.setAttribute('aria-pressed', on ? 'true' : 'false');
+        }
+      };
+      const ask = (): void => {
+        void host.panes().then(paintPanes);
+      };
+      const change = (wanted: PanesChange): void => {
+        void host.setPanes(wanted).then((now) => {
+          if (now === undefined) {
+            showHint(t('hint.panesFailed'));
+            ask();
+            return;
+          }
+          paintPanes(now);
+          if (now.refused === 'terminals-open') showHint(t('hint.panesTerminalsOpen'));
+        });
+      };
+
+      panesButton.addEventListener('click', () => {
+        if (panes !== undefined) change({ enabled: !panes.enabled });
+      });
+      panesClaudeButton.addEventListener('click', () => {
+        if (panes !== undefined) change({ agent: panes.agent === 'claude' ? 'none' : 'claude' });
+      });
+      panesCodexButton.addEventListener('click', () => {
+        if (panes !== undefined) change({ agent: panes.agent === 'codex' ? 'none' : 'codex' });
+      });
+      for (const button of panesView.querySelectorAll<HTMLButtonElement>('[data-view]')) {
+        const view = button.dataset['view'];
+        if (view !== 'canvas' && view !== 'split' && view !== 'grid') continue;
+        button.addEventListener('click', () => change({ view }));
+      }
+      host.onPanesChanged(ask);
+      ask();
+
+      // The tabs, every time they change and once now. The roots are the ones this page
+      // already has: what the wire carried, never more.
+      let told = '';
+      tellShellTabs = (): void => {
+        const list = tabs.tabs.map((tab) => ({
+          id: tab.id,
+          name: tab.name,
+          kind: tab.kind,
+          ...(tab.root === undefined ? {} : { root: tab.root }),
+        }));
+        const said = JSON.stringify([tabs.active, list]);
+        if (said === told) return;
+        told = said;
+        void host.setTabs(tabs.active, list);
+      };
+      tellShellTabs();
+    }
   }
 
   const card = new HoverCard(cardRoot);
