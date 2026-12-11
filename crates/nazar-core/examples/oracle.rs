@@ -10,7 +10,7 @@ use nazar_core::json::parse_lossy;
 use nazar_core::model::{History, HistoryIdsResult, HistoryListPage, SessionEnded, StateSnapshot};
 use nazar_core::project_slug::{self, Platform};
 use nazar_core::redact::{self, RedactOptions};
-use nazar_core::{js, task_text, wire};
+use nazar_core::{date, js, task_text, wire};
 use serde_json::{Value, json};
 
 fn text<'a>(case: &'a Value, key: &str) -> &'a str {
@@ -87,6 +87,15 @@ fn run(case: &Value) -> Result<Value, String> {
                 ))
             }
         }
+        "date" => json!(date::parse(text(case, "text"))),
+        "codex-stamp" => json!(date::parse_value(case.get("value").unwrap_or(&Value::Null))),
+        "read-stamp" => json!(date::parse_value_capped(
+            case.get("value").unwrap_or(&Value::Null),
+            200
+        )),
+        "resets-at" => json!(date::resets_at_ms(
+            case.get("value").unwrap_or(&Value::Null)
+        )),
         "clean" => json!(task_text::clean_task_text(text(case, "raw"))),
         "strip" => json!(task_text::strip_harness_text(text(case, "raw"))),
         "extract" => json!(task_text::extract_task_text(

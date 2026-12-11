@@ -406,6 +406,116 @@ function message(home) {
 }
 
 /* ------------------------------------------------------------------ *
+ * Time stamps
+ * ------------------------------------------------------------------ */
+
+/**
+ * The boundary `crates/nazar-core/src/date.rs` documents: strings inside it must parse
+ * exactly as `Date.parse` parses them; strings outside it must give `None`, whatever V8
+ * makes of them (local-time forms and the legacy parser's guesses).
+ */
+// `-000000` is not a year: V8's strict parser rejects it and its legacy parser then guesses.
+const STAMP_DATE = '(?:\\d{4}|\\+\\d{6}|-(?!000000)\\d{6})(?:-\\d{2}(?:-\\d{2})?)?';
+const STAMP_TIME = '\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d+)?)?';
+const STAMP_SUPPORTED = new RegExp(
+  `^(?:${STAMP_DATE}|${STAMP_DATE}[Tt]${STAMP_TIME}(?:[Zz]|[+-]\\d{2}:\\d{2}|[+-]\\d{4})|[1-9]\\d{3}-\\d{2}-\\d{2} ${STAMP_TIME}(?:[Zz]|[+-](?:[01]\\d|2[0-3]):?[0-5]\\d))$`,
+);
+
+const pad = (n, width) => String(Math.abs(n)).padStart(width, '0');
+const sometimes = (p, odd, usual) => (chance(p) ? odd() : usual());
+
+function stampText() {
+  const year = pick([
+    () => int(1970, 2100),
+    () => int(1000, 9999),
+    () => int(0, 999),
+    () => int(-271821, 275760),
+    () => pick([1900, 2000, 2100, 2024, 2025, 2026, 1969, -271821, 275760, 0, -1]),
+  ])();
+  const yearText =
+    year >= 0 && year <= 9999 && chance(0.85)
+      ? pad(year, 4)
+      : chance(0.03)
+        ? '-000000'
+        : `${year < 0 ? '-' : '+'}${pad(year, 6)}`;
+  const month = sometimes(0.1, () => pick([0, 13, 99]), () => int(1, 12));
+  const day = sometimes(0.3, () => pick([0, 29, 30, 31, 32]), () => int(1, 28));
+  const two = (n) => (chance(0.04) ? String(n) : chance(0.03) ? pad(n, 3) : pad(n, 2));
+  let out = yearText;
+  const parts = pick([1, 2, 3, 3, 3, 3]);
+  if (parts >= 2) out += `-${two(month)}`;
+  if (parts >= 3) out += `-${two(day)}`;
+  if (chance(0.15)) return mutate(out);
+  out += pick(['T', 'T', 'T', 't', ' ', ' ']);
+  const hour = sometimes(0.1, () => pick([24, 24, 25]), () => int(0, 23));
+  const minute = sometimes(0.08, () => pick([0, 60]), () => int(0, 59));
+  out += `${two(hour)}:${two(minute)}`;
+  if (chance(0.8)) {
+    const second = sometimes(0.06, () => pick([0, 60]), () => int(0, 59));
+    out += `:${two(second)}`;
+    if (chance(0.7)) {
+      const zeros = chance(0.2) ? '0'.repeat(int(1, 6)) : '';
+      out += `.${zeros}${run(int(0, 25), '0123456789')}`;
+    }
+  }
+  const hh = sometimes(0.1, () => pick([24, 25, 99]), () => int(0, 23));
+  const mm = sometimes(0.1, () => pick([60, 99]), () => int(0, 59));
+  out += pick([
+    () => 'Z',
+    () => 'Z',
+    () => 'z',
+    () => `${pick(['+', '-'])}${pad(hh, 2)}:${pad(mm, 2)}`,
+    () => `${pick(['+', '-'])}${pad(hh, 2)}${pad(mm, 2)}`,
+    () => `${pick(['+', '-'])}${pad(hh, 2)}`,
+    () => '',
+    () => pick([' Z', ' GMT', 'UTC', '+00:00Z']),
+  ])();
+  return chance(0.1) ? mutate(out) : out;
+}
+
+function mutate(text) {
+  return pick([
+    () => ` ${text}`,
+    () => `${text} `,
+    () => `${text}x`,
+    () => text.replace('.', ','),
+    () => text.slice(0, int(0, text.length)),
+    () => text.replace(/\d(?=\D|$)/, ''),
+    () => `${text}0`,
+  ])();
+}
+
+function legacyText() {
+  const ms = int(-2e12, 4e12);
+  return pick([
+    () => new Date(ms).toUTCString(),
+    () => new Date(ms).toISOString(),
+    () => new Date(ms).toISOString().replace('T', ' '),
+    () => new Date(ms).toISOString().replace('Z', ''),
+    () => new Date(ms).toISOString().slice(0, 16),
+    () => `${pick(['Jan', 'Feb', 'Sep', 'Dec'])} ${int(1, 31)} ${int(1900, 2100)}`,
+    () => `${int(1900, 2100)}/${pad(int(1, 12), 2)}/${pad(int(1, 28), 2)}`,
+    () => String(ms),
+    () => text(3),
+    () => '',
+  ])();
+}
+
+function edgeText() {
+  return pick([
+    '+275760-09-13T00:00:00Z', '+275760-09-13T00:00:00.001Z', '+275760-09-13T00:00:00-00:01',
+    '+275760-09-12T23:59:59+00:01', '-271821-04-20T00:00:00Z', '-271821-04-19T23:59:59.999Z',
+    '-271821-04-20T00:00:00+00:01', '-271821-04-20T00:01:00+00:01', '2024-02-29', '2023-02-29',
+    '1900-02-29', '2000-02-29', '2100-02-29', '2024-02-29T23:59:59.999Z', '2024-02-29 12:00:00+14:00',
+    '2026-09-09T24:00:00.000Z', '2026-09-09T24:00:00.001Z', '1969-12-31T23:59:59.999Z',
+    '1970-01-01T00:00:00.000+00:00', '0000-01-01T00:00:00Z', '0099-12-31T23:59:59.999Z',
+  ]);
+}
+
+const anyStamp = () =>
+  pick([stampText, stampText, stampText, legacyText, edgeText])();
+
+/* ------------------------------------------------------------------ *
  * The cases, and what the TypeScript says about each
  * ------------------------------------------------------------------ */
 
@@ -413,7 +523,61 @@ const PLATFORMS = ['win32', 'linux'];
 const wireOptions = (c) => ({ home: c.home, task: c.task });
 const quotaWindowKey = (value) => snapshot.toWireQuotaWindow({ key: value, state: 'ok' }).key;
 
+/** `codex-rollout.ts`'s private `stamp()`, verbatim. */
+function codexStamp(value) {
+  if (typeof value !== 'string' || value.length === 0) return undefined;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : undefined;
+}
+const stampValue = () =>
+  pick([
+    anyStamp,
+    anyStamp,
+    anyStamp,
+    () => `${new Date(int(0, 4e12)).toISOString().slice(0, 20)}${run(int(170, 260), '0123456789')}Z`,
+    () => int(0, 4e12),
+    () => null,
+    () => '',
+  ])();
+
 const OPS = {
+  date: {
+    count: 6000,
+    make: () => ({ text: anyStamp() }),
+    boundary: (c) => c.text,
+    ts: (c) => {
+      const ms = Date.parse(c.text);
+      return Number.isFinite(ms) ? ms : null;
+    },
+  },
+  'codex-stamp': {
+    count: 1000,
+    make: () => ({ value: stampValue() }),
+    boundary: (c) => (typeof c.value === 'string' && c.value.length > 0 ? c.value : undefined),
+    ts: (c) => codexStamp(c.value) ?? null,
+  },
+  'read-stamp': {
+    count: 1000,
+    make: () => ({ value: stampValue() }),
+    boundary: (c) =>
+      typeof c.value === 'string' && c.value.length > 0 ? c.value.slice(0, 200) : undefined,
+    ts: (c) => core.readStamp(c.value) ?? null,
+  },
+  'resets-at': {
+    count: 1000,
+    make: () => ({
+      value: pick([
+        () => int(0, 2e9),
+        () => int(1e12 - 5, 1e12 + 5),
+        () => int(0, 4e12),
+        () => rnd() * 2e9,
+        () => pick([0, -1, -0.5, 1e12, 1e12 + 0.5, 2 ** 53, 1e300, 0.001]),
+        () => String(int(0, 2e9)),
+        () => null,
+      ])(),
+    }),
+    ts: (c) => core.readResetsAt(c.value) ?? null,
+  },
   slug: {
     count: 2000,
     make: () => ({
@@ -597,9 +761,21 @@ const answer = (spec, c) => {
   const fixed = wellFormed(spec.ts(c), mark);
   return { value: spec.wire ? JSON.stringify(fixed) : fixed, lone: mark.changed };
 };
+let stampsInside = 0;
+let stampsInsideValid = 0;
 const expected = cases.map((c) => {
   const spec = OPS[c.op];
   const raw = answer(spec, c);
+  // A time stamp outside the documented boundary must be refused, whatever V8 says; the
+  // ones V8 would have read are counted, so the boundary's cost is visible.
+  const subject = spec.boundary?.(c);
+  if (subject !== undefined && !STAMP_SUPPORTED.test(subject)) {
+    return { value: null, lone: false, refused: raw.value !== null };
+  }
+  if (subject !== undefined) {
+    stampsInside += 1;
+    if (raw.value !== null) stampsInsideValid += 1;
+  }
   const inputMark = { changed: false };
   const wellFormedCase = wellFormed(c, inputMark);
   return { ...raw, ruled: inputMark.changed ? answer(spec, wellFormedCase).value : undefined };
@@ -633,12 +809,13 @@ if (answers.length !== cases.length) {
 const tally = new Map();
 const differences = [];
 cases.forEach((c, index) => {
-  const row = tally.get(c.op) ?? { cases: 0, same: 0, ruled: 0, lone: 0, different: 0 };
+  const row = tally.get(c.op) ?? { cases: 0, same: 0, ruled: 0, lone: 0, refused: 0, different: 0 };
   tally.set(c.op, row);
   row.cases += 1;
   const want = expected[index];
   const got = answers[index];
   if (want.lone) row.lone += 1;
+  if (want.refused) row.refused += 1;
   const matches = (value) =>
     got.error === undefined && JSON.stringify(got.out) === JSON.stringify(value);
   if (matches(want.value)) {
@@ -647,7 +824,13 @@ cases.forEach((c, index) => {
     row.ruled += 1;
   } else {
     row.different += 1;
-    differences.push({ index, op: c.op, case: c, typescript: want.value, rust: got.out ?? got.error });
+    differences.push({
+      index,
+      op: c.op,
+      case: c,
+      typescript: want.value,
+      rust: 'out' in got ? got.out : `error: ${got.error}`,
+    });
   }
 });
 
@@ -655,19 +838,27 @@ let total = 0;
 let totalDifferent = 0;
 let totalLone = 0;
 let totalRuled = 0;
+let totalRefused = 0;
 process.stdout.write(`core differential, seed ${SEED}, scale ${SCALE}\n\n`);
 process.stdout.write(
-  'op          cases    same  same-on-ruled-input  different  output-had-lone-surrogate\n',
+  'op            cases    same  same-on-ruled-input  different  output-had-lone-surrogate  refused-though-V8-reads-it\n',
 );
 for (const [op, row] of tally) {
   total += row.cases;
   totalDifferent += row.different;
   totalLone += row.lone;
   totalRuled += row.ruled;
+  totalRefused += row.refused;
   process.stdout.write(
-    `${op.padEnd(10)} ${String(row.cases).padStart(6)} ${String(row.same).padStart(7)} ${String(row.ruled).padStart(20)} ${String(row.different).padStart(10)} ${String(row.lone).padStart(26)}\n`,
+    `${op.padEnd(12)} ${String(row.cases).padStart(6)} ${String(row.same).padStart(7)} ${String(row.ruled).padStart(20)} ${String(row.different).padStart(10)} ${String(row.lone).padStart(26)} ${String(row.refused).padStart(27)}\n`,
   );
 }
+process.stdout.write(
+  `\n${stampsInside} time stamps lie inside the documented boundary and were compared exactly (${stampsInsideValid} of them valid, the rest NaN in V8).`,
+);
+process.stdout.write(
+  `\n${totalRefused} time stamps lie outside the documented boundary (local time, legacy forms) and V8 reads them; the port refuses them by design and must, so they count as same.\n`,
+);
 process.stdout.write(
   `\n${total} cases: ${total - totalDifferent - totalRuled} identical, ${totalRuled} identical once the input's lone surrogates are U+FFFD (the slug hash), ${totalDifferent} different. ${totalLone} TypeScript outputs carried a lone surrogate and were compared as U+FFFD.\n`,
 );
