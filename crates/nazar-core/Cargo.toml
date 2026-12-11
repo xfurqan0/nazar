@@ -45,3 +45,6 @@ libc = "0.2"
 version = "0.61"
 features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading"]
 
+[[example]]
+name = "oracle"
+required-features = ["deserialize"]
