@@ -35,10 +35,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   then carries the card's name, which agent it is and the card's state, and a
   terminal whose session waits for a permission prompt gets the same amber ring
   its card does. Renaming the card renames it there too. Double-clicking a
-  linked card — or *Jump* in the Needs-you list — shows that terminal in the
-  window instead of raising another one: the terminals appear beside the canvas
-  if they were hidden (for that run only; the view you chose is kept for the
-  next start), the terminal's tab comes forward and the keyboard goes into it.
+  linked card — or *Go to terminal* in its menu, or *Jump* in the Needs-you
+  list — shows that terminal in the window instead of raising another one: the
+  terminals appear beside the canvas if they were hidden (for that run only; the
+  view you chose is kept for the next start), the terminal's tab comes forward,
+  its frame glows in the accent for a moment — two pulses in 1.5 s, or a still
+  highlight if your system asks for less motion — and the keyboard goes into it.
   Every other card jumps as before. This works for a Codex card too, which had
   no jump at all. Nothing a terminal prints is read for any of it, and the card
   names the canvas hands the desktop app stay in its memory: never written to

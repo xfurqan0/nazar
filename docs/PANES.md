@@ -131,10 +131,9 @@ jump, it is built and accepted on Windows first. Every block below is cross-plat
 Linux — the maintainer's laptop — is a CI job and a renderer check, not a port.
 
 **Still open:** the module's name; the two floor numbers, measured with Claude Code and
-Codex; keyboard focus moving between the canvas's webview and the grid's, which N-WP26
-implemented and which still waits for a person at the machine to accept (PROJECT.md §8,
-N-WP26's hand checklist), now including the keyboard landing in a pane's terminal after a
-jump; whether a grid hidden for a long time — behind the canvas, or with the window in the
+Codex; keyboard focus moving between the canvas's webview and the grid's, which since the
+typing fix is proven with real `SendInput` keys into the build's own window but still waits
+for the maintainer's own keyboard, mouse and IME (PROJECT.md §8, the hand checklist); whether a grid hidden for a long time — behind the canvas, or with the window in the
 tray — keeps up with its terminals' output once Chromium's intensive timer throttling
 starts, which N-WP26 measured for seconds and not for minutes; and **Codex's real start
 offset** — how long after `codex` starts its rollout's first timestamp lies — which decides
@@ -305,6 +304,31 @@ then quits (`nazar_shell::quit`). An OS shutdown or logoff never comes through a
 The window's close button still hides. **Measured, not designed:** tao 0.35 leaves its event
 loop only at the first paint after an exit request, which with terminals drawing took 0.5 to
 18.7 s; the shell now does the exit work itself 2 s after a quit if the loop has not.
+
+**Settled by the first hand test (2026-12-12, PROJECT.md §8):** nothing typed on a real
+keyboard reached a terminal, and no script had ever typed — they all wrote through
+`pane_write`. **The cause was a focus loop**, and it replaces N-WP26's keyboard rule: Tauri's
+multiwebview mode reports a child webview taking the keyboard as the window's
+`Focused(true)`, the same event Alt+Tab gives, and the shell answered every one by focusing
+the remembered webview again, which WebView2 answered with a loss and a gain — 250 to 300
+focus and blur events a second in the grid's page, a focus report written to the shell with
+each, and every key lost, with the cursor blinking throughout. Two starts in three with the
+grid on screen looped. **The shell now knows which webview holds the keyboard** — WebView2's
+`GotFocus` and `LostFocus` (`nazar_shell::views::Keyboard`) — and `Focused(true)` gives it
+only when neither does: the window itself has it, after Alt+Tab, the taskbar or the tray. A
+view switch and *show this pane* move it only while the window is the **foreground window**;
+tao's `is_focused`, which they asked before, is false whenever a child webview holds the
+keyboard, so neither could move it while the person was in a page. **The proof is real
+input**: `scripts/panes-keyboard-acceptance.mjs --os-input` clicks and types with `SendInput`
+into the build's own window, checked to be the foreground window before every key, in split,
+grid, after view and tab switches, after the question was kept, after *show this pane* with
+no click, and in a restored terminal, plus Backspace, Left, Turkish letters, AltGr characters
+and Ctrl+C stopping a program; without the flag it types over DevTools and catches the loop
+by counting focus events. **Show this pane glows**: the pane's frame in the accent, two
+750 ms pulses, or a still highlight for as long when `prefers-reduced-motion` asks; the card
+menu's *Go to terminal* takes the same path as the double-click. **The application is English
+only** since the same day: the question, Close all and the tray read the canvas's one
+`packages/ui/strings.json`.
 
 ### Building blocks (surveyed 2026-10-27)
 
