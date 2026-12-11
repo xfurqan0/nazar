@@ -18,6 +18,6 @@
   ],
   "scripts": {
     "build": "tsc --build",
-    "test": "node --import tsx --test test/tree.test.ts test/grid.test.ts test/tabs.test.ts"
+    "test": "node --import tsx --test test/tree.test.ts test/grid.test.ts test/tabs.test.ts test/links.test.ts"
   }
 }

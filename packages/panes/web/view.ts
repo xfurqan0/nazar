@@ -24,9 +24,18 @@
  * in. Which tab is shown follows the canvas's active tab, and the bar's own tab strip
  * shows another one without telling the canvas. Showing a tab resizes nothing: every grid
  * is kept at the current box and told its sizes when its layout changes, shown or not.
+ *
+ * **Linked sessions (N-WP27).** A pane the shell linked to a session wears the session's
+ * card: its name, which agent it is, a bead in the card's state colour, and a ring round the
+ * whole pane while the session waits for the person (`../src/links.ts`). The title still
+ * names the terminal's tab first. And when the canvas jumps to a linked card, the shell
+ * asks this page to *show this pane*: its tab comes forward, a zoom that hides it is undone,
+ * the pane is marked for a moment and the keyboard goes into its terminal.
  */
 import type { Grip, Metrics, PaneFit, Resize } from '../src/grid.ts';
 import { foreignScale, GridModel, paneAt, previewScale, ptyBox, WEBGL_BUDGET } from '../src/grid.ts';
+import { badgeFor, freshReveal, linksByTerminal } from '../src/links.ts';
+import type { PaneLink, Reveal } from '../src/links.ts';
 import { ALL_TAB, TabBook } from '../src/tabs.ts';
 import type { ShellTab } from '../src/tabs.ts';
 import type { Rect } from '../src/tree.ts';
@@ -41,7 +50,14 @@ export interface PaneContext {
   readonly debug: boolean;
   readonly active: string;
   readonly tabs: readonly ShellTab[];
+  /** N-WP27: the linked panes, by terminal id — the card's name and state, nothing more. */
+  readonly links?: readonly PaneLink[];
+  /** N-WP27: the pane the canvas last asked to be shown. */
+  readonly reveal?: Reveal | null;
 }
+
+/** How long a pane shown by a jump stays marked. */
+const REVEAL_MS = 1600;
 
 /** The chrome the page draws, in CSS pixels. `panes.css` reads these as custom properties. */
 export const CHROME = {
@@ -75,6 +91,8 @@ interface Pane {
   readonly terminal: PaneTerminal;
   readonly root: HTMLElement;
   readonly title: HTMLElement;
+  /** N-WP27: the linked session's part of the title bar. */
+  readonly session: HTMLElement;
   readonly meta: HTMLElement;
   readonly body: HTMLElement;
   readonly host: HTMLElement;
@@ -121,6 +139,11 @@ export class GridPage {
   private active: string | null = null;
   private settle = 0;
   private made = 0;
+  /** N-WP27: what each linked terminal shows, by its shell-side id. */
+  private links = new Map<number, PaneLink>();
+  /** N-WP27: the last *show this pane* acted on, and how many have been. */
+  private revealSerial = 0;
+  private revealed = 0;
 
   constructor(
     private readonly elements: GridElements,
@@ -181,10 +204,40 @@ export class GridPage {
       const key = this.book.keyOf(context.active);
       if (key !== undefined && key !== this.shownTab) this.show(key);
     }
+    this.links = linksByTerminal(context.links);
     for (const key of this.panes.keys()) this.describe(key);
     this.paintTabs();
     this.paintViews();
     this.apply(resizes);
+    const reveal = freshReveal(context.reveal, this.revealSerial);
+    if (reveal !== null) {
+      this.revealSerial = reveal.serial;
+      this.reveal(reveal.terminal);
+    }
+  }
+
+  /**
+   * *Show this pane* (N-WP27): the canvas jumped to a card whose session runs in this
+   * terminal. Its own tab comes forward — where it is drawn at its own size — a zoom on
+   * another pane is undone, the pane is marked for a moment and the keyboard goes into it.
+   */
+  private reveal(terminalId: number): void {
+    const key = this.keyOf(terminalId);
+    if (key === undefined) return;
+    const pane = this.panes.get(key);
+    if (pane === undefined) return;
+    const owner = this.book.owner(key) ?? ALL_TAB;
+    if (owner !== this.shownTab) this.show(owner);
+    const zoomed = this.model.zoomed;
+    if (zoomed !== null && zoomed !== key) this.unzoom();
+    this.revealed += 1;
+    this.activate(key);
+    pane.root.classList.remove('pane--revealed');
+    // A reflow between the two, so a second jump to the same pane marks it again.
+    void pane.root.offsetWidth;
+    pane.root.classList.add('pane--revealed');
+    window.setTimeout(() => pane.root.classList.remove('pane--revealed'), REVEAL_MS);
+    pane.terminal.focus();
   }
 
   /** Show another tab's grid. Nothing is resized: every grid is already at its size. */
@@ -418,6 +471,10 @@ export class GridPage {
     const name = document.createElement('span');
     name.className = 'pane__name';
     name.textContent = this.book.label(key);
+    // N-WP27: the linked session — a bead in its state's colour, its agent, its card's name.
+    const session = document.createElement('span');
+    session.className = 'pane__session';
+    session.hidden = true;
     const meta = document.createElement('span');
     meta.className = 'pane__meta';
     const close = document.createElement('button');
@@ -430,7 +487,7 @@ export class GridPage {
       event.stopPropagation();
       this.close(key);
     });
-    title.append(name, meta, close);
+    title.append(name, session, meta, close);
     const body = document.createElement('div');
     body.className = 'pane__body';
     const host = document.createElement('div');
@@ -438,7 +495,50 @@ export class GridPage {
     body.append(host);
     root.append(title, body);
     this.elements.grid.insertBefore(root, this.grips);
-    return { root, title, meta, body, host };
+    return { root, title, session, meta, body, host };
+  }
+
+  /**
+   * N-WP27: the linked session's part of the title bar, and the ring round a pane whose
+   * session waits for the person. From the shell's links alone; no terminal byte is read.
+   */
+  private paintSession(pane: Pane): void {
+    const id = pane.terminal.id;
+    const badge = badgeFor(id === null ? undefined : this.links.get(id));
+    pane.root.classList.toggle('pane--linked', badge !== null);
+    pane.root.classList.toggle('pane--waiting', badge?.state === 'waiting');
+    pane.session.hidden = badge === null;
+    if (badge === null) {
+      pane.session.replaceChildren();
+      delete pane.root.dataset['state'];
+      return;
+    }
+    pane.root.dataset['state'] = badge.state;
+    const bead = document.createElement('span');
+    bead.className = 'pane__bead';
+    bead.setAttribute('aria-hidden', 'true');
+    const mark = document.createElement('span');
+    mark.className = 'pane__provider';
+    mark.textContent = badge.mark;
+    const agent = document.createElement('span');
+    agent.className = 'pane__agent';
+    agent.textContent = badge.name;
+    const parts: HTMLElement[] = [bead, mark, agent];
+    if (badge.state === 'waiting') {
+      // Colour alone is not a state: the word goes beside the ring.
+      const asks = document.createElement('span');
+      asks.className = 'pane__asks';
+      asks.textContent = 'waiting';
+      parts.push(asks);
+    }
+    if (badge.more > 0) {
+      const more = document.createElement('span');
+      more.className = 'pane__more';
+      more.textContent = `+${badge.more}`;
+      parts.push(more);
+    }
+    pane.session.replaceChildren(...parts);
+    pane.session.title = badge.title;
   }
 
   private describe(key: string): void {
@@ -456,6 +556,7 @@ export class GridPage {
     if (!pane.meta.textContent?.startsWith('could not open')) pane.meta.textContent = `${id}${home}${exit}`;
     pane.root.classList.toggle('pane--exited', terminal.exit !== undefined);
     pane.root.classList.toggle('pane--fell-back', terminal.fellBack);
+    this.paintSession(pane);
   }
 
   private describeGrid(): void {
@@ -699,6 +800,10 @@ export class GridPage {
       canvasActive: this.canvasActive,
       view: this.context?.view ?? null,
       agent: this.context?.agent ?? null,
+      // N-WP27: the links as the page holds them, and the jumps it acted on.
+      links: [...this.links.values()],
+      revealSerial: this.revealSerial,
+      revealed: this.revealed,
       tabs: this.book.tabs().map((tab) => ({ ...tab, members: tab.key === ALL_TAB ? [...this.panes.keys()] : this.book.members(tab.key) })),
       terminals: [...this.panes].map(([key, pane]) => {
         const owner = this.book.owner(key);
@@ -714,6 +819,13 @@ export class GridPage {
           cols: pane.terminal.term.cols,
           rows: pane.terminal.term.rows,
           hidden: pane.root.hidden,
+          // N-WP27: what the title bar shows of a linked session, as drawn.
+          session: pane.session.hidden ? null : pane.session.textContent,
+          state: pane.root.dataset['state'] ?? null,
+          waitingRing: pane.root.classList.contains('pane--waiting'),
+          marked: pane.root.classList.contains('pane--revealed'),
+          active: pane.root.classList.contains('pane--active'),
+          focused: pane.host.contains(document.activeElement),
         };
       }),
       panes: this.model.ids.map((key) => {

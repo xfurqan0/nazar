@@ -209,6 +209,130 @@ body {
   color: #e0a458;
 }
 
+/*
+ * N-WP27: a pane linked to a session wears its card — a bead in the card's state colour,
+ * the agent, the card's name — and a pane whose session waits for the person gets the ring
+ * its card does. The colours are the canvas's own, copied from the dark half of
+ * packages/ui/theme.nazar.json (stateWaiting, stateWorking, stateAlive, stateDone,
+ * stateUnknown): this page is the shell's and does not load the canvas's stylesheet.
+ */
+:root {
+  --state-waiting: #f2a93b;
+  --state-working: #3fe3a6;
+  --state-alive: #3fa9f5;
+  --state-done: #5e7a9e;
+  --state-unknown: #8a97a8;
+}
+
+.pane__session {
+  display: inline-flex;
+  flex: 0 1 auto;
+  gap: 5px;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+}
+
+.pane__session[hidden] {
+  display: none;
+}
+
+.pane__bead {
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  width: 9px;
+  height: 9px;
+  border: 2px solid var(--state-unknown);
+  border-radius: 50%;
+}
+
+.pane[data-state='working'] .pane__bead {
+  border-color: var(--state-working);
+}
+
+.pane[data-state='idle'] .pane__bead {
+  border-color: var(--state-alive);
+}
+
+.pane[data-state='done'] .pane__bead {
+  border-color: var(--state-done);
+}
+
+.pane[data-state='unknown'] .pane__bead {
+  border-style: dashed;
+}
+
+.pane[data-state='waiting'] .pane__bead {
+  border-width: 3px;
+  border-color: var(--state-waiting);
+}
+
+.pane__provider {
+  flex: 0 0 auto;
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 14px;
+}
+
+.pane__agent {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pane__asks {
+  flex: 0 0 auto;
+  color: var(--state-waiting);
+  font-weight: 600;
+}
+
+.pane__more {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The ring: drawn inside the pane, so it takes no space the layout counts. */
+.pane--waiting::after {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  border: 2px solid var(--state-waiting);
+  content: '';
+  pointer-events: none;
+}
+
+/* Show this pane: a brief mark, in the accent, where the jump landed. */
+.pane--revealed::before {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  border: 2px solid var(--accent);
+  content: '';
+  pointer-events: none;
+  animation: pane-revealed 1.6s ease-out forwards;
+}
+
+@keyframes pane-revealed {
+  from {
+    background: color-mix(in srgb, var(--accent) 22%, transparent);
+  }
+  to {
+    background: transparent;
+    border-color: transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pane--revealed::before {
+    animation: none;
+  }
+}
+
 /* N-WP26: another tab's terminal on All, drawn at its own size and never reflowed here. */
 .pane--foreign .pane__name {
   font-style: italic;
