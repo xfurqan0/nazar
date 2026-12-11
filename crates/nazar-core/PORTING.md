@@ -117,3 +117,62 @@ when a lane adds a pure function with a TypeScript twin.
   opened, and these paths never reach the canvas.
 - **`serde_json` limits:** `1e400` is an error rather than `Infinity`, and nesting stops at
   128 levels. Neither occurs in the files read.
+
+## Lane A: Claude live sessions and history
+
+`session_file`, `claude_agents`, `session_registry`, `transcript_extract`,
+`transcript_stats`, `subagent_meta`, `agent_tree`, `session_tree`, `history`. No change to
+lane F's interfaces.
+
+### Coverage
+
+| TypeScript file | TS tests | Rust tests covering them | Not here, and where |
+|---|---|---|---|
+| `core/test/session-file.test.ts` | 8 | 8 (4 in `session_file::tests`, 4 in `tests/session_file.rs`), +5 extra | |
+| `core/test/claude-agents.test.ts` | 7 | 7 (3 unit, 4 in `tests/claude_agents.rs`), +5 extra | |
+| `core/test/session-registry.test.ts` | 14 | 14 (`tests/session_registry.rs`), +1 extra | |
+| `core/test/transcript-extract.test.ts` | 9 | 9 (4 unit, 6 in `tests/transcript.rs`; the async-launch test is split between the two), +1 extra | |
+| `core/test/transcript-stats.test.ts` | 11 | 11 (3 unit, 8 in `tests/transcript.rs`), +1 extra | |
+| `core/test/task-text.test.ts`, lane A's five | 5 | 5 (2 in `transcript_extract::tests`, 3 in `transcript_stats::tests`), +1: the record half of "a tool result is not a human turn" | |
+| `core/test/agent-done.test.ts`, lane A's five | 5 | 5 (`agent_tree::tests`) | |
+| `core/test/subagent-meta.test.ts` | 6 | 6 (2 unit, 4 in `tests/subagent_meta.rs`), +1 extra | |
+| `core/test/agent-tree.test.ts` | 7 | 7 (6 unit, the fixture chain in `tests/subagent_meta.rs`), +1 extra | |
+| `core/test/session-tree.test.ts` | 11 | 11 (`tests/session_tree.rs`), +2 extra | |
+| `core/test/history.test.ts` | 17 | 17 (`tests/history.rs`), +2 unit extras | |
+| `core/test/history-leak.test.ts` | 8 | 8 (`tests/history_leak.rs`), the real-store gate included | |
+
+`tests/lane_a_gates.rs` (3) proves the no-writes and pinned-paths walks reach these modules,
+that `claude_agents` is the only module that starts a process, and that no lane A module
+spells a configuration path of its own.
+
+Watch tests: the TypeScript asserted real `fs.watch` handles. This build is poll-only
+(`poll`), so the registry and the tree *declare* their targets through `Pass::watch`; the
+tests assert the declared set with `poll::Driver` and drive events and failures through a
+fake `WatchFactory` on a real `Poller`. One behaviour moved with the poller: a failed watch
+is retried after the next pass, where the TypeScript dropped it for good.
+
+The differential (`scripts/core-differential-lane-a.mjs`, `examples/oracle_parts/lane_a.rs`)
+adds 11,000 cases at scale 1: `session-file`, `agents-output`, `extract-line`, `stats`
+(compared as values with keys sorted), `agent-tree`, `session-tree` and `history-open`
+(compared as the exact wire text, over generated project directories for the last two).
+
+### Deliberate differences
+
+- **A pid is a `u32`.** A session file whose `pid` field is a number no process can have
+  (`1.5`, `0`, `-3`, past `u32::MAX`) is unusable and counted as a warning; the TypeScript
+  made a session of it that no probe could ever answer for. An agents entry with a pid past
+  `u32::MAX` is dropped. The differential counts these as *decided*.
+- **Transcript time stamps go through `date`.** `Date.parse` reads a non-stamp such as
+  `claude-opus-5` as May 2001 through V8's legacy parser; the port refuses it, so such a
+  line moves no `startedAt`. The differential generates stamps inside the boundary only.
+- **History order on a total tie.** Two copies of one session id with the same mtime keep
+  the walk's order; the TypeScript's comparator answered 1 both ways.
+- **Concurrency is scoped threads.** History reads at most four files at once on
+  `std::thread::scope`; results are kept in item order, so nothing observable moves.
+- **The `.cmd` shim.** Found on `PATH` and spawned by its full path; the standard library
+  runs it through `cmd.exe` with its own escaping. No shell string is built. Error strings
+  are codes (`ENOENT`, `ETIMEDOUT`, `ERR_CHILD_PROCESS_STDIO_MAXBUFFER`, an exit code);
+  they are diagnostics, never on the wire.
+- **Session gone.** `SessionTreeHandle::set_session_gone` plus a kick replaces the
+  TypeScript's direct call; the kicked pass republishes from the last scan without reading,
+  as `setSessionGone` did.
