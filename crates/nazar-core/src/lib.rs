@@ -116,6 +116,7 @@ pub mod wire;
 // Lane B: the other sources. Codex, the status-line captures, `limits.json`, the quota
 // source rule and the project status-line probe; each module documents itself.
 pub mod limits_file;
+pub mod project_settings;
 pub mod quota;
 pub mod statusline_captures;
 
