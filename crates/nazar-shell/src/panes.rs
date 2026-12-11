@@ -391,8 +391,9 @@ fn powershell_quoted(command: &str) -> String {
 /// * PowerShell 7 and Windows PowerShell: `-NoExit -Command & '<command>'`, resolved the
 ///   way the person typing it would have it resolved — and PowerShell does not look in the
 ///   current folder, so a `claude.cmd` sitting in a project cannot stand in for the real one.
-/// * `cmd`: `/K <command>`, with `NoDefaultCurrentDirectoryInExePath` set, because `cmd`
-///   *does* look in the current folder first, and the current folder is the project's.
+/// * `cmd`: `/K <command>`. `cmd` *does* look in the current folder first, and the current
+///   folder is the project's; every shell [`windows_shell`] describes carries
+///   [`NO_CURRENT_FOLDER_SEARCH`], which turns that off.
 #[must_use]
 pub fn with_agent(shell: Launch, command: &str) -> Launch {
     let mut launch = shell;
@@ -407,13 +408,36 @@ pub fn with_agent(shell: Launch, command: &str) -> Launch {
         ShellKind::Cmd => {
             launch.args.push("/K".to_owned());
             launch.args.push(command.to_owned());
-            launch.env.push((
-                "NoDefaultCurrentDirectoryInExePath".to_owned(),
-                "1".to_owned(),
-            ));
         }
     }
+    if !launch
+        .env
+        .iter()
+        .any(|(key, _)| key == NO_CURRENT_FOLDER_SEARCH.0)
+    {
+        launch.env.push(no_current_folder_search());
+    }
     launch
+}
+
+/// The variable that keeps `cmd.exe` — and `CreateProcess` given a bare name — from looking
+/// in the current folder for a program, and its value.
+///
+/// **Set for every terminal, whichever shell (N-WP26s).** PowerShell never searches the
+/// current folder, but what it starts can: `claude` and `codex` installed by npm are `.cmd`
+/// shims, a shim runs under `cmd.exe`, and the shim calls `node` by bare name — which
+/// `cmd.exe` looks for in the current folder first. The current folder is the project's, so a
+/// `node.cmd` committed to a repository would have run in place of Node. The variable is
+/// inherited by everything the terminal starts, so the same holds for a `cmd` typed into a
+/// PowerShell pane. A program in the current folder still runs when it is named as one
+/// (`.\build.cmd`).
+pub const NO_CURRENT_FOLDER_SEARCH: (&str, &str) = ("NoDefaultCurrentDirectoryInExePath", "1");
+
+fn no_current_folder_search() -> (String, String) {
+    (
+        NO_CURRENT_FOLDER_SEARCH.0.to_owned(),
+        NO_CURRENT_FOLDER_SEARCH.1.to_owned(),
+    )
 }
 
 /// The shell a terminal runs on Windows: `pwsh` when it is installed, else Windows
@@ -444,7 +468,7 @@ pub fn windows_shell(
         kind: ShellKind::Pwsh,
         program,
         args: vec!["-NoLogo".to_owned()],
-        env: Vec::new(),
+        env: vec![no_current_folder_search()],
     };
 
     if let Some(path_var) = path_var {
@@ -476,7 +500,7 @@ pub fn windows_shell(
             kind: ShellKind::WindowsPowerShell,
             program: windows_powershell,
             args: vec!["-NoLogo".to_owned()],
-            env: Vec::new(),
+            env: vec![no_current_folder_search()],
         });
     }
     let cmd = system32.join("cmd.exe");
@@ -484,7 +508,7 @@ pub fn windows_shell(
         kind: ShellKind::Cmd,
         program: cmd,
         args: Vec::new(),
-        env: Vec::new(),
+        env: vec![no_current_folder_search()],
     })
 }
 
@@ -1006,7 +1030,9 @@ mod tests {
                 launch.args,
                 ["-NoLogo", "-NoExit", "-Command", "& 'claude'"]
             );
-            assert!(launch.env.is_empty());
+            // N-WP26s: under PowerShell too. An npm `claude.cmd` shim runs under cmd.exe and
+            // calls `node` by bare name, which cmd.exe looks for in the project's folder.
+            assert_eq!(launch.env, [no_current_folder_search()]);
         }
     }
 
@@ -1020,6 +1046,36 @@ mod tests {
                 "NoDefaultCurrentDirectoryInExePath".to_owned(),
                 "1".to_owned()
             )]
+        );
+    }
+
+    /// N-WP26s: every shell `windows_shell` describes keeps the current folder out of the
+    /// search for a program named bare — with an agent or without one, whichever shell —
+    /// and an agent added to it does not set it twice.
+    #[test]
+    fn every_shell_keeps_the_current_folder_out_of_the_program_search() {
+        let system32 = Path::new(r"C:\Windows\System32");
+        let program_files = Path::new(r"C:\Program Files");
+        let pwsh = program_files.join("PowerShell").join("7").join("pwsh.exe");
+        let powershell = system32
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe");
+        let cmd = system32.join("cmd.exe");
+        for only in [pwsh, powershell, cmd] {
+            let launch = windows_shell(None, Some(program_files), Some(system32), &|p: &Path| {
+                p == only.as_path()
+            })
+            .expect("a shell");
+            assert_eq!(launch.env, [no_current_folder_search()], "{only:?}");
+            for agent in ["claude", "codex"] {
+                let with = with_agent(launch.clone(), agent);
+                assert_eq!(with.env, [no_current_folder_search()], "{only:?} {agent}");
+            }
+        }
+        assert_eq!(
+            NO_CURRENT_FOLDER_SEARCH,
+            ("NoDefaultCurrentDirectoryInExePath", "1")
         );
     }
 
