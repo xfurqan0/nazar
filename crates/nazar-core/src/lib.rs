@@ -100,9 +100,11 @@ pub mod json;
 pub mod liveness;
 pub mod model;
 pub mod paths;
+pub mod poll;
 pub mod project_slug;
 pub mod redact;
 pub mod task_text;
+pub mod transcript_tailer;
 pub mod wire;
 
 /// The version every part of Nazar reports, from the workspace manifest.
