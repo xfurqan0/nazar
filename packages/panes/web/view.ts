@@ -54,6 +54,11 @@ export interface PaneContext {
   readonly links?: readonly PaneLink[];
   /** N-WP27: the pane the canvas last asked to be shown. */
   readonly reveal?: Reveal | null;
+  /**
+   * N-WP26s: this page's generation, named when it opens a terminal. A request a page made
+   * before it reloaded opens nothing.
+   */
+  readonly generation?: number;
 }
 
 /** How long a pane shown by a jump stays marked. */

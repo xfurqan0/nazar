@@ -16,14 +16,22 @@
 //! * **when its reader stops** — [`Credit`], once [`ACK_WINDOW`] bytes are read and not yet
 //!   parsed by the page (N-WP25);
 //! * **whether a size is one** — [`pty_size`];
-//! * **where each webview may go** — [`panes_may_navigate`] and [`canvas_may_navigate`].
+//! * **where each webview may go** — [`panes_may_navigate`] and [`canvas_may_navigate`];
+//! * and since N-WP26s, a review's findings: **how output reaches the page** —
+//!   [`output_messages`], every message small enough never to enter Tauri's shared queue;
+//!   **which page may still open a terminal** — the table's generations; **where a terminal
+//!   opens when its folder will not** — [`open_with_fallback`]; and **how typing reaches the
+//!   program** — [`InputQueue`], in order and off the commands' threads.
 //!
 //! The module launches processes, which the monitor does not (`docs/PANES.md`), so none of
 //! this is reachable from `packages/` or the npm package.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 /* ------------------------------------------------------------------ *
@@ -46,6 +54,9 @@ pub enum TableError {
     /// Four billion terminals have been opened in one run. Ids are never reused, so there
     /// is no next one.
     Exhausted,
+    /// The page that asked is not the page that is loaded now (N-WP26s): it reloaded, or
+    /// the module went off and on, after it asked.
+    Stale,
 }
 
 impl std::fmt::Display for TableError {
@@ -53,6 +64,7 @@ impl std::fmt::Display for TableError {
         match self {
             TableError::Full => write!(f, "{MAX_TERMINALS} terminals are already open"),
             TableError::Exhausted => write!(f, "no terminal id is left in this run"),
+            TableError::Stale => write!(f, "the page that asked for this terminal has gone"),
         }
     }
 }
@@ -71,10 +83,19 @@ enum Slot<T> {
 /// a terminal it closed — a write in flight, a resize at drag end — must reach nothing,
 /// never the terminal that happened to be opened next. So the counter only goes up, and a
 /// closed id answers "no terminal" for the rest of the run.
+///
+/// **A terminal lives no longer than the page that opened it (N-WP26s).** Every
+/// [`TerminalTable::drain`] — the page reloaded, the module went off, the shell is quitting
+/// — starts a new *generation*. A reservation made in an older one is cancelled by the
+/// drain, so its opener's [`TerminalTable::fill`] hands the terminal back to be ended; and
+/// a request that names an older generation cannot reserve at all. Before this, a terminal
+/// still opening when its page went filled its slot afterwards: it ran with nobody able to
+/// see or close it, and it kept the module from ever being turned off.
 #[derive(Debug)]
 pub struct TerminalTable<T> {
     last: u32,
     slots: BTreeMap<u32, Slot<T>>,
+    generation: u64,
 }
 
 impl<T> Default for TerminalTable<T> {
@@ -82,14 +103,24 @@ impl<T> Default for TerminalTable<T> {
         TerminalTable {
             last: 0,
             slots: BTreeMap::new(),
+            generation: 0,
         }
     }
 }
 
 impl<T> TerminalTable<T> {
-    /// Reserve the next id, counting it against [`MAX_TERMINALS`] until it is filled or
-    /// released.
-    pub fn reserve(&mut self) -> Result<u32, TableError> {
+    /// The page generation a request must name to open a terminal.
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Reserve the next id for a request made by page generation `generation`, counting it
+    /// against [`MAX_TERMINALS`] until it is filled or released.
+    pub fn reserve(&mut self, generation: u64) -> Result<u32, TableError> {
+        if generation != self.generation {
+            return Err(TableError::Stale);
+        }
         if self.slots.len() >= MAX_TERMINALS {
             return Err(TableError::Full);
         }
@@ -138,17 +169,18 @@ impl<T> TerminalTable<T> {
         }
     }
 
-    /// Every open terminal, taken out at once: a page that reloaded, or a shell quitting.
-    /// Reservations stay; their opener finds its slot gone or not and acts on that.
+    /// Every open terminal, taken out at once: a page that reloaded, the module going off, or
+    /// a shell quitting. **Reservations are cancelled too**, and a new generation starts: a
+    /// terminal still opening finds its slot gone when it comes to fill it, and its opener
+    /// ends it (N-WP26s).
     pub fn drain(&mut self) -> Vec<(u32, T)> {
-        let open: Vec<u32> = self
-            .slots
-            .iter()
-            .filter(|(_, slot)| matches!(slot, Slot::Open(_)))
-            .map(|(id, _)| *id)
-            .collect();
-        open.into_iter()
-            .filter_map(|id| self.remove(id).map(|value| (id, value)))
+        self.generation = self.generation.wrapping_add(1);
+        std::mem::take(&mut self.slots)
+            .into_iter()
+            .filter_map(|(id, slot)| match slot {
+                Slot::Open(value) => Some((id, value)),
+                Slot::Opening => None,
+            })
             .collect()
     }
 
@@ -315,8 +347,21 @@ pub fn tab_folder(
                 fell_back: true,
             };
         };
+        // N-WP26s: every part must be a plain folder name. `PathBuf::push` replaces the
+        // whole path when given a drive or a root, so `~/C:/x` would have become `C:x` —
+        // relative to whatever folder drive C last had — and `..` would climb out of home.
+        let parts: Vec<&str> = under
+            .split(['/', '\\'])
+            .filter(|part| !part.is_empty())
+            .collect();
+        if !parts.iter().all(|part| plain_name(part)) {
+            return WorkingDirectory {
+                path: at_home(),
+                fell_back: true,
+            };
+        }
         let mut folder = home.to_path_buf();
-        for part in under.split(['/', '\\']).filter(|part| !part.is_empty()) {
+        for part in parts {
             folder.push(part);
         }
         if is_dir(&folder) {
@@ -331,6 +376,61 @@ pub fn tab_folder(
         };
     }
     working_directory(asked, home, is_dir)
+}
+
+/// A folder name that `PathBuf::push` appends and does not reinterpret: not `.` or `..`, no
+/// drive or stream colon, and one ordinary component on this platform. The colon is refused
+/// everywhere, so the rule is the same on the three platforms the tests run on; a root under
+/// the home folder with a colon in a folder's name opens at home and says so.
+fn plain_name(part: &str) -> bool {
+    if part == "." || part == ".." || part.contains(':') {
+        return false;
+    }
+    let mut components = Path::new(part).components();
+    matches!(
+        (components.next(), components.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    )
+}
+
+/* ------------------------------------------------------------------ *
+ * Opening at home when the folder cannot be opened (N-WP26s)
+ * ------------------------------------------------------------------ */
+
+/// What the panes page is told when a terminal could not be started: a fixed sentence.
+///
+/// The error a pseudo-terminal library returns can carry the folder it was asked to start
+/// in, and the panes page must never see a path (`docs/PANES.md`, N-WP26). So nothing a
+/// spawn says is passed on.
+pub const OPEN_FAILED: &str = "the terminal could not be started";
+
+/// Start something in `folder`, and when that fails anywhere but the home folder, once more
+/// at home — saying it fell back.
+///
+/// `is_dir` said yes to the folder, but a folder can still refuse to be a process's current
+/// directory: a path longer than `CreateProcessW` takes, a folder whose permissions changed,
+/// a drive that went away in between. A pane that opens at home and says so is better than
+/// one that does not open. Answers what was started and where; the error, when both
+/// attempts failed, is the last one.
+pub fn open_with_fallback<T, E>(
+    folder: &WorkingDirectory,
+    home: Option<&Path>,
+    mut start: impl FnMut(&WorkingDirectory) -> Result<T, E>,
+) -> Result<(T, WorkingDirectory), E> {
+    match start(folder) {
+        Ok(started) => Ok((started, folder.clone())),
+        Err(error) => {
+            let at_home = folder.path.is_some() && folder.path.as_deref() != home;
+            if !at_home {
+                return Err(error);
+            }
+            let fallback = WorkingDirectory {
+                path: home.map(Path::to_path_buf),
+                fell_back: true,
+            };
+            start(&fallback).map(|started| (started, fallback))
+        }
+    }
 }
 
 /* ------------------------------------------------------------------ *
@@ -581,6 +681,192 @@ impl Pacer {
 }
 
 /* ------------------------------------------------------------------ *
+ * Output as messages the page is handed directly (N-WP26s)
+ * ------------------------------------------------------------------ */
+
+/// The longest JSON message a Tauri channel evaluates straight into its own page.
+///
+/// **Why it matters.** A channel message at or over this size (a JSON one; for raw bytes the
+/// line is 1,024) is not handed to the page: Tauri 2.11 parks it in one queue shared by the
+/// whole application, keyed by a counter, and asks the page to fetch it by number with an
+/// IPC command that the access-control list does not check and that answers whichever
+/// webview asks first. A page in the canvas's webview could fetch terminal output by
+/// guessing numbers — and a message fetched by somebody else never reached the panes page
+/// or its acknowledgement, so the terminal also stopped after one window. Tauri 2.13 keys
+/// that queue by webview; this shell does not rely on either version's queue at all: every
+/// output message is smaller than this, so the queue never holds a terminal byte
+/// (`MAX_JSON_DIRECT_EXECUTE_THRESHOLD` in `tauri/src/ipc/channel.rs`, the same number in
+/// 2.11.5 and 2.13.0; `docs/PANES.md`).
+pub const INLINE_JSON_LIMIT: usize = 8192;
+
+/// The most output bytes one message carries: as base64 they are 8,000 characters, and with
+/// the two quotes that make them a JSON string, 8,002 — under [`INLINE_JSON_LIMIT`] with room
+/// to spare. A multiple of three, so no message but a batch's last is padded.
+pub const OUTPUT_CHUNK: usize = 6000;
+
+/// One batch of a terminal's output as the messages its channel sends: JSON strings of
+/// base64, each carrying at most [`OUTPUT_CHUNK`] bytes and each shorter than
+/// [`INLINE_JSON_LIMIT`], in order. Base64 because a batch is bytes and not text — it can end
+/// inside a character, and ConPTY's output is not promised to be UTF-8 — and because it costs
+/// a third more where a JSON array of numbers costs three and a half times.
+pub fn output_messages(batch: &[u8]) -> impl Iterator<Item = String> + '_ {
+    batch.chunks(OUTPUT_CHUNK).map(|chunk| {
+        let mut message = String::with_capacity(base64_len(chunk.len()) + 2);
+        message.push('"');
+        push_base64(&mut message, chunk);
+        message.push('"');
+        message
+    })
+}
+
+/// How long `bytes` bytes are as padded base64.
+#[must_use]
+pub fn base64_len(bytes: usize) -> usize {
+    bytes.div_ceil(3) * 4
+}
+
+/// `bytes` as standard, padded base64 (RFC 4648 §4), which `atob` and
+/// `Uint8Array.fromBase64` read.
+#[must_use]
+pub fn base64(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(base64_len(bytes.len()));
+    push_base64(&mut out, bytes);
+    out
+}
+
+fn push_base64(out: &mut String, bytes: &[u8]) {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let letter = |index: u32| char::from(ALPHABET[(index & 63) as usize]);
+    for group in bytes.chunks(3) {
+        let b0 = u32::from(group[0]);
+        let b1 = group.get(1).copied().map_or(0, u32::from);
+        let b2 = group.get(2).copied().map_or(0, u32::from);
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(letter(triple >> 18));
+        out.push(letter(triple >> 12));
+        out.push(if group.len() > 1 {
+            letter(triple >> 6)
+        } else {
+            '='
+        });
+        out.push(if group.len() > 2 { letter(triple) } else { '=' });
+    }
+}
+
+/* ------------------------------------------------------------------ *
+ * What is typed: in order, and off the caller's thread (N-WP26s)
+ * ------------------------------------------------------------------ */
+
+/// The most typed bytes a terminal holds that its program has not read yet.
+///
+/// A program that stops reading its input — a busy one, a stopped one — leaves ConPTY's
+/// input pipe full, and a write into a full pipe blocks. The shell's commands run on a small
+/// pool of threads that every terminal and the acknowledgements of their output share, so a
+/// blocked write there could stall every terminal. So writes go through a queue and a thread
+/// of each terminal's own, and the queue is bounded: past this much, typing into that
+/// terminal is refused until its program reads. A single paste larger than this is accepted
+/// when nothing is waiting.
+pub const MAX_PENDING_INPUT: usize = 4 * 1024 * 1024;
+
+/// Why typed bytes were not queued.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputError {
+    /// [`MAX_PENDING_INPUT`] bytes are already waiting for the program to read them.
+    Backlogged,
+    /// The terminal's input is closed: it ended, or a write into it failed.
+    Closed,
+}
+
+impl std::fmt::Display for InputError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            InputError::Backlogged => write!(f, "the terminal is not reading what is typed"),
+            InputError::Closed => write!(f, "the terminal no longer takes input"),
+        }
+    }
+}
+
+/// One terminal's input: a queue and the thread that writes it, **in the order it was
+/// queued**. Keystrokes must never change order, so there is exactly one writer per terminal
+/// and one queue in front of it; the caller returns as soon as its bytes are queued.
+pub struct InputQueue {
+    sender: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
+    pending: Arc<AtomicUsize>,
+    closed: Arc<AtomicBool>,
+}
+
+impl InputQueue {
+    /// Start the writer thread for `writer`.
+    pub fn start<W: Write + Send + 'static>(
+        mut writer: W,
+        name: String,
+    ) -> std::io::Result<InputQueue> {
+        let (sender, receiver) = mpsc::channel::<Vec<u8>>();
+        let pending = Arc::new(AtomicUsize::new(0));
+        let closed = Arc::new(AtomicBool::new(false));
+        {
+            let pending = Arc::clone(&pending);
+            let closed = Arc::clone(&closed);
+            std::thread::Builder::new().name(name).spawn(move || {
+                // Ends when the queue's sender is dropped and everything before it is
+                // written, or skipped once a write has failed.
+                for bytes in receiver {
+                    let written = !closed.load(Ordering::SeqCst)
+                        && writer
+                            .write_all(&bytes)
+                            .and_then(|()| writer.flush())
+                            .is_ok();
+                    if !written {
+                        closed.store(true, Ordering::SeqCst);
+                    }
+                    pending.fetch_sub(bytes.len(), Ordering::SeqCst);
+                }
+            })?;
+        }
+        Ok(InputQueue {
+            sender: Mutex::new(Some(sender)),
+            pending,
+            closed,
+        })
+    }
+
+    /// Queue `bytes` behind everything queued before them.
+    pub fn send(&self, bytes: &[u8]) -> Result<(), InputError> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(InputError::Closed);
+        }
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        // Held while queueing, so two callers are queued in the order they got here.
+        let slot = self.sender.lock().map_err(|_| InputError::Closed)?;
+        let sender = slot.as_ref().ok_or(InputError::Closed)?;
+        let waiting = self.pending.load(Ordering::SeqCst);
+        if waiting > 0 && waiting.saturating_add(bytes.len()) > MAX_PENDING_INPUT {
+            return Err(InputError::Backlogged);
+        }
+        self.pending.fetch_add(bytes.len(), Ordering::SeqCst);
+        sender.send(bytes.to_vec()).map_err(|_| {
+            self.pending.fetch_sub(bytes.len(), Ordering::SeqCst);
+            InputError::Closed
+        })
+    }
+
+    /// Typed bytes the program has not been handed yet.
+    #[must_use]
+    pub fn pending(&self) -> usize {
+        self.pending.load(Ordering::SeqCst)
+    }
+
+    /// Take no more input; the writer thread ends once what is queued is written or fails.
+    pub fn close(&self) {
+        if let Ok(mut slot) = self.sender.lock() {
+            slot.take();
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ *
  * Flow control
  * ------------------------------------------------------------------ */
 
@@ -763,14 +1049,14 @@ mod tests {
     #[test]
     fn ids_start_at_one_and_are_never_handed_out_twice() {
         let mut table = TerminalTable::default();
-        let a = table.reserve().expect("room");
-        let b = table.reserve().expect("room");
+        let a = table.reserve(0).expect("room");
+        let b = table.reserve(0).expect("room");
         assert_eq!((a, b), (1, 2));
         table.fill(a, "a").expect("reserved");
         table.fill(b, "b").expect("reserved");
 
         assert_eq!(table.remove(a), Some("a"));
-        let c = table.reserve().expect("room");
+        let c = table.reserve(0).expect("room");
         assert_eq!(c, 3, "a closed terminal's id is not reused");
         assert_eq!(table.get(a), None, "and it reaches nothing afterwards");
         assert_eq!(table.remove(a), None, "closing it twice is a no-op");
@@ -780,14 +1066,14 @@ mod tests {
     fn a_reservation_counts_against_the_limit_before_it_is_filled() {
         let mut table: TerminalTable<u8> = TerminalTable::default();
         for _ in 0..MAX_TERMINALS {
-            table.reserve().expect("room");
+            table.reserve(0).expect("room");
         }
-        assert_eq!(table.reserve(), Err(TableError::Full));
+        assert_eq!(table.reserve(0), Err(TableError::Full));
         assert_eq!(table.len(), MAX_TERMINALS);
 
         table.release(1);
         assert!(
-            table.reserve().is_ok(),
+            table.reserve(0).is_ok(),
             "a released reservation frees its room"
         );
     }
@@ -795,7 +1081,7 @@ mod tests {
     #[test]
     fn an_opening_terminal_cannot_be_reached_until_it_is_open() {
         let mut table = TerminalTable::default();
-        let id = table.reserve().expect("room");
+        let id = table.reserve(0).expect("room");
         assert_eq!(table.get(id), None);
         assert_eq!(
             table.remove(id),
@@ -820,7 +1106,7 @@ mod tests {
     #[test]
     fn a_slot_released_while_opening_hands_the_terminal_back_to_its_opener() {
         let mut table = TerminalTable::default();
-        let id = table.reserve().expect("room");
+        let id = table.reserve(0).expect("room");
         table.release(id);
         assert_eq!(table.fill(id, "orphan"), Err("orphan"));
         assert_eq!(table.fill(99, "never reserved"), Err("never reserved"));
@@ -829,9 +1115,9 @@ mod tests {
     #[test]
     fn the_open_terminals_are_listed_in_id_order_and_a_reservation_is_not_one() {
         let mut table = TerminalTable::default();
-        let a = table.reserve().expect("room");
-        let opening = table.reserve().expect("room");
-        let c = table.reserve().expect("room");
+        let a = table.reserve(0).expect("room");
+        let opening = table.reserve(0).expect("room");
+        let c = table.reserve(0).expect("room");
         table.fill(c, 'c').expect("reserved");
         table.fill(a, 'a').expect("reserved");
         let listed: Vec<(u32, char)> = table.open().map(|(id, v)| (id, *v)).collect();
@@ -841,19 +1127,72 @@ mod tests {
     }
 
     #[test]
-    fn draining_takes_every_open_terminal_and_leaves_reservations() {
+    fn draining_takes_every_open_terminal_and_cancels_every_reservation() {
         let mut table = TerminalTable::default();
-        let a = table.reserve().expect("room");
-        let b = table.reserve().expect("room");
-        let opening = table.reserve().expect("room");
+        let a = table.reserve(0).expect("room");
+        let b = table.reserve(0).expect("room");
+        let opening = table.reserve(0).expect("room");
         table.fill(a, 'a').expect("reserved");
         table.fill(b, 'b').expect("reserved");
 
         assert_eq!(table.drain(), vec![(a, 'a'), (b, 'b')]);
-        assert_eq!(table.len(), 1, "the one still opening keeps its place");
-        table.fill(opening, 'c').expect("still reserved");
-        assert_eq!(table.drain(), vec![(opening, 'c')]);
+        assert!(
+            table.is_empty(),
+            "nothing is open or opening: the module can go off"
+        );
+        assert_eq!(
+            table.fill(opening, 'c'),
+            Err('c'),
+            "the terminal that was opening comes back to its opener, to be ended"
+        );
         assert!(table.is_empty());
+        assert_eq!(table.open().count(), 0);
+    }
+
+    /// N-WP26s, the first race: the page reloads — or the module goes off — while a
+    /// terminal is opening. The reload's drain runs between the opener's `reserve` and its
+    /// `fill`, and the terminal must not outlive the page.
+    #[test]
+    fn a_terminal_opening_when_its_page_goes_never_fills() {
+        let mut table = TerminalTable::default();
+        let generation = table.generation();
+        let id = table.reserve(generation).expect("room");
+        // ... the shell is being spawned on another thread ...
+        assert_eq!(
+            table.drain(),
+            Vec::<(u32, &str)>::new(),
+            "nothing was open yet"
+        );
+        assert_eq!(table.fill(id, "shell"), Err("shell"));
+        assert_eq!(table.len(), 0, "no count left to refuse the switch with");
+        assert_eq!(table.get(id), None);
+    }
+
+    /// N-WP26s, the second race: a request the old page made reaches the shell after the
+    /// reload's drain, so it reserves after it. It names the old generation and is refused.
+    #[test]
+    fn a_request_from_a_page_that_has_gone_cannot_open_anything() {
+        let mut table: TerminalTable<&str> = TerminalTable::default();
+        let old = table.generation();
+        let _ = table.drain();
+        assert_eq!(table.reserve(old), Err(TableError::Stale));
+        assert!(table.is_empty());
+        let new = table.generation();
+        assert_ne!(old, new);
+        let id = table.reserve(new).expect("the new page opens");
+        table.fill(id, "shell").expect("reserved");
+        assert_eq!(table.get(id), Some(&"shell"));
+        // And again: every drain is a new generation.
+        let _ = table.drain();
+        assert_eq!(table.reserve(new), Err(TableError::Stale));
+    }
+
+    #[test]
+    fn a_drain_with_nothing_in_it_still_starts_a_new_generation() {
+        let mut table: TerminalTable<()> = TerminalTable::default();
+        let before = table.generation();
+        assert!(table.drain().is_empty());
+        assert_eq!(table.generation(), before.wrapping_add(1));
     }
 
     #[test]
@@ -861,9 +1200,10 @@ mod tests {
         let mut table: TerminalTable<()> = TerminalTable {
             last: u32::MAX - 1,
             slots: BTreeMap::new(),
+            generation: 0,
         };
-        assert_eq!(table.reserve(), Ok(u32::MAX));
-        assert_eq!(table.reserve(), Err(TableError::Exhausted));
+        assert_eq!(table.reserve(0), Ok(u32::MAX));
+        assert_eq!(table.reserve(0), Err(TableError::Exhausted));
     }
 
     /* ---- size --------------------------------------------------------- */
@@ -1048,6 +1388,110 @@ mod tests {
         let nowhere = tab_folder("~/work", None, &is_dir);
         assert_eq!(nowhere.path, None);
         assert!(nowhere.fell_back, "a tilde with no home to put under it");
+    }
+
+    /// N-WP26s: `PathBuf::push` replaces the path when it is given a drive or a root, so a
+    /// tilde root whose remainder holds one would have left the home folder — `~/C:/x`
+    /// becoming `C:x`, relative to drive C's last folder.
+    #[test]
+    fn a_tilde_root_never_leaves_home_through_a_drive_a_root_or_a_climb() {
+        let home = absolute(&["Users", "someone"]);
+        let looked = std::cell::RefCell::new(Vec::<PathBuf>::new());
+        // Every folder exists, so only the rule can send a root home.
+        let is_dir = |path: &Path| {
+            looked.borrow_mut().push(path.to_path_buf());
+            true
+        };
+        for root in [
+            "~/C:/x",
+            r"~\C:\x",
+            "~/C:",
+            "~/x/D:/y",
+            r"~\x\..\..\Windows",
+            "~/..",
+            "~/./x",
+            "~/x/file.txt:stream",
+            r"~\\?\C:\x",
+        ] {
+            looked.borrow_mut().clear();
+            let chosen = tab_folder(root, Some(&home), &is_dir);
+            assert_eq!(chosen.path.as_deref(), Some(home.as_path()), "{root:?}");
+            assert!(chosen.fell_back, "{root:?}");
+            assert!(
+                looked.borrow().iter().all(|path| path == &home),
+                "{root:?}: only home is looked at, not {:?}",
+                looked.borrow()
+            );
+        }
+        // A plain remainder is still home and what follows it.
+        let chosen = tab_folder("~/x/y z", Some(&home), &is_dir);
+        assert_eq!(chosen.path, Some(home.join("x").join("y z")));
+        assert!(!chosen.fell_back);
+    }
+
+    /* ---- opening at home when the folder will not open (N-WP26s) --------- */
+
+    #[test]
+    fn a_folder_that_will_not_open_falls_back_to_home_once_and_says_so() {
+        let home = absolute(&["Users", "someone"]);
+        let deep = WorkingDirectory {
+            path: Some(home.join("x".repeat(300))),
+            fell_back: false,
+        };
+        let tried = std::cell::RefCell::new(Vec::<Option<PathBuf>>::new());
+        let start = |at: &WorkingDirectory| {
+            tried.borrow_mut().push(at.path.clone());
+            if at.path.as_deref() == Some(home.as_path()) {
+                Ok("shell")
+            } else {
+                Err("the folder is too long")
+            }
+        };
+        let (started, at) = open_with_fallback(&deep, Some(&home), start).expect("home opens");
+        assert_eq!(started, "shell");
+        assert_eq!(at.path.as_deref(), Some(home.as_path()));
+        assert!(at.fell_back, "and the page is told it fell back");
+        assert_eq!(tried.borrow().len(), 2);
+
+        // At home already, or with no folder at all, there is nowhere else to go.
+        tried.borrow_mut().clear();
+        let at_home = WorkingDirectory {
+            path: Some(home.clone()),
+            fell_back: false,
+        };
+        assert_eq!(
+            open_with_fallback(&at_home, Some(&home), |_: &WorkingDirectory| Err::<(), _>(
+                "no"
+            )),
+            Err("no")
+        );
+        let nowhere = WorkingDirectory {
+            path: None,
+            fell_back: false,
+        };
+        let mut attempts = 0;
+        assert!(
+            open_with_fallback(&nowhere, Some(&home), |_: &WorkingDirectory| {
+                attempts += 1;
+                Err::<(), _>("no")
+            })
+            .is_err()
+        );
+        assert_eq!(attempts, 1);
+
+        // A folder that opens is used as it is.
+        let (_, at) =
+            open_with_fallback(&deep, Some(&home), |_: &WorkingDirectory| Ok::<_, ()>(()))
+                .expect("opens");
+        assert_eq!(at, deep);
+    }
+
+    #[test]
+    fn the_sentence_the_page_is_given_names_no_path() {
+        assert!(
+            !OPEN_FAILED.contains(['\\', '/', ':']),
+            "{OPEN_FAILED:?} looks like it could carry a path"
+        );
     }
 
     /* ---- an agent before the shell (N-WP26) --------------------------- */
@@ -1520,5 +1964,248 @@ mod tests {
             &url("http", "127.0.0.1", server, "/"),
             None
         ));
+    }
+
+    /* ---- output messages (N-WP26s) ------------------------------------ */
+
+    /// A decoder written separately from the encoder, for the round trip.
+    fn unbase64(text: &str) -> Vec<u8> {
+        let value = |c: u8| -> u32 {
+            match c {
+                b'A'..=b'Z' => u32::from(c - b'A'),
+                b'a'..=b'z' => u32::from(c - b'a') + 26,
+                b'0'..=b'9' => u32::from(c - b'0') + 52,
+                b'+' => 62,
+                b'/' => 63,
+                other => panic!("not base64: {other}"),
+            }
+        };
+        let mut out = Vec::new();
+        for quad in text.as_bytes().chunks(4) {
+            assert_eq!(quad.len(), 4, "padded");
+            let pads = quad.iter().filter(|&&c| c == b'=').count();
+            let mut n = 0u32;
+            for &c in quad {
+                n = (n << 6) | if c == b'=' { 0 } else { value(c) };
+            }
+            let bytes = [(n >> 16) as u8, (n >> 8) as u8, n as u8];
+            out.extend_from_slice(&bytes[..3 - pads]);
+        }
+        out
+    }
+
+    #[test]
+    fn base64_is_rfc_4648() {
+        for (plain, coded) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
+            assert_eq!(base64(plain.as_bytes()), coded);
+        }
+        assert_eq!(base64(&[0xfb, 0xff, 0xbf]), "+/+/");
+        let all: Vec<u8> = (0..=255).collect();
+        assert_eq!(unbase64(&base64(&all)), all);
+    }
+
+    /// The invariant the fix rests on: no message a terminal's channel sends is ever large
+    /// enough for Tauri to park it in the queue every webview can fetch from.
+    #[test]
+    fn no_output_message_ever_reaches_the_inline_limit() {
+        assert!(base64_len(OUTPUT_CHUNK) + 2 < INLINE_JSON_LIMIT);
+        assert_eq!(OUTPUT_CHUNK % 3, 0);
+        // Every size a batch can have: up to the acknowledgement window plus one read past
+        // it (`Credit::read` may overshoot by a read), and far beyond.
+        let window = usize::try_from(ACK_WINDOW).expect("small") + READ_BUFFER;
+        let mut seed = 0x2545_f491_u32;
+        let mut sizes: Vec<usize> = (0..=2 * OUTPUT_CHUNK + 3).collect();
+        sizes.extend([window - 1, window, window + 1, 4 * window, 1 << 22]);
+        for size in sizes {
+            let batch: Vec<u8> = (0..size)
+                .map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    seed as u8
+                })
+                .collect();
+            let messages: Vec<String> = output_messages(&batch).collect();
+            let mut back = Vec::with_capacity(size);
+            for message in &messages {
+                assert!(
+                    message.len() < INLINE_JSON_LIMIT,
+                    "{size}: {}",
+                    message.len()
+                );
+                assert!(message.starts_with('"') && message.ends_with('"'));
+                back.extend(unbase64(&message[1..message.len() - 1]));
+            }
+            assert_eq!(back, batch, "{size}: the bytes, in order");
+            assert_eq!(messages.len(), size.div_ceil(OUTPUT_CHUNK));
+        }
+    }
+
+    /* ---- typing (N-WP26s) ---------------------------------------------- */
+
+    /// A writer that records everything it is given and can be held shut.
+    #[derive(Clone)]
+    struct Recorder {
+        out: Arc<Mutex<Vec<u8>>>,
+        gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
+        fail: Arc<AtomicBool>,
+        slow: bool,
+    }
+
+    impl Recorder {
+        fn new(slow: bool) -> Recorder {
+            Recorder {
+                out: Arc::new(Mutex::new(Vec::new())),
+                gate: Arc::new((Mutex::new(true), std::sync::Condvar::new())),
+                fail: Arc::new(AtomicBool::new(false)),
+                slow,
+            }
+        }
+        fn hold(&self) {
+            *self.gate.0.lock().expect("gate") = false;
+        }
+        fn release(&self) {
+            *self.gate.0.lock().expect("gate") = true;
+            self.gate.1.notify_all();
+        }
+        fn text(&self) -> String {
+            String::from_utf8(self.out.lock().expect("out").clone()).expect("utf-8")
+        }
+    }
+
+    impl Write for Recorder {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let (open, opened) = &*self.gate;
+            let mut open = open.lock().expect("gate");
+            while !*open {
+                open = opened.wait(open).expect("gate");
+            }
+            drop(open);
+            if self.fail.load(Ordering::SeqCst) {
+                return Err(std::io::Error::other("the pipe broke"));
+            }
+            if self.slow {
+                std::thread::sleep(Duration::from_micros(50));
+            }
+            // A short write now and then, as a pipe gives.
+            let take = if bytes.len() > 3 && bytes[0] % 2 == 0 {
+                bytes.len() / 2
+            } else {
+                bytes.len()
+            };
+            self.out
+                .lock()
+                .expect("out")
+                .extend_from_slice(&bytes[..take]);
+            Ok(take)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn drained(queue: &InputQueue) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while queue.pending() > 0 {
+            assert!(Instant::now() < end, "the writer never caught up");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn keystrokes_reach_the_program_in_the_order_they_were_typed() {
+        let recorder = Recorder::new(true);
+        let queue = InputQueue::start(recorder.clone(), "test-input".into()).expect("thread");
+        let mut expected = String::new();
+        for n in 0..3000 {
+            let key = format!("{n},");
+            expected.push_str(&key);
+            queue.send(key.as_bytes()).expect("queued");
+        }
+        drained(&queue);
+        assert_eq!(recorder.text(), expected);
+    }
+
+    #[test]
+    fn several_callers_each_keep_their_own_order() {
+        let recorder = Recorder::new(false);
+        let queue =
+            Arc::new(InputQueue::start(recorder.clone(), "test-input".into()).expect("thread"));
+        let callers: Vec<_> = (0..4)
+            .map(|who| {
+                let queue = Arc::clone(&queue);
+                std::thread::spawn(move || {
+                    for n in 0..500 {
+                        queue
+                            .send(format!("{who}:{n};").as_bytes())
+                            .expect("queued");
+                    }
+                })
+            })
+            .collect();
+        for caller in callers {
+            caller.join().expect("joined");
+        }
+        drained(&queue);
+        let text = recorder.text();
+        for who in 0..4 {
+            let seen: Vec<u32> = text
+                .split(';')
+                .filter_map(|one| one.strip_prefix(&format!("{who}:")))
+                .map(|n| n.parse().expect("a number"))
+                .collect();
+            assert_eq!(seen, (0..500).collect::<Vec<_>>(), "caller {who}");
+        }
+    }
+
+    #[test]
+    fn typing_into_a_terminal_that_is_not_reading_never_blocks_the_caller() {
+        let recorder = Recorder::new(false);
+        recorder.hold();
+        let queue = InputQueue::start(recorder.clone(), "test-input".into()).expect("thread");
+        let started = Instant::now();
+        for _ in 0..200 {
+            queue.send(b"typed while nothing reads ").expect("queued");
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "send waited for the writer"
+        );
+        assert!(queue.pending() > 0);
+
+        // Past the bound it is refused, and nothing already queued is lost.
+        let big = vec![b'x'; MAX_PENDING_INPUT];
+        assert_eq!(queue.send(&big), Err(InputError::Backlogged));
+        recorder.release();
+        drained(&queue);
+        assert_eq!(recorder.text(), "typed while nothing reads ".repeat(200));
+
+        // With nothing waiting, one paste larger than the bound is taken whole.
+        queue.send(&big).expect("one large paste");
+        drained(&queue);
+    }
+
+    #[test]
+    fn a_broken_input_says_so_and_a_closed_one_takes_nothing() {
+        let recorder = Recorder::new(false);
+        let queue = InputQueue::start(recorder.clone(), "test-input".into()).expect("thread");
+        recorder.fail.store(true, Ordering::SeqCst);
+        queue
+            .send(b"lost")
+            .expect("queued before the failure is known");
+        drained(&queue);
+        assert_eq!(queue.send(b"more"), Err(InputError::Closed));
+
+        let other = InputQueue::start(Recorder::new(false), "test-input".into()).expect("thread");
+        other.close();
+        assert_eq!(other.send(b"x"), Err(InputError::Closed));
     }
 }

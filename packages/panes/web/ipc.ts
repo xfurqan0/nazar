@@ -2,8 +2,9 @@
  * The shell's commands, as the grid page calls them (N-WP25).
  *
  * ```text
- *   pane_open        { tab, cols, rows, channel }        → { id, fellBack }; the channel
- *                                                         carries the output, and the shell
+ *   pane_open        { tab, cols, rows, generation,      → { id, fellBack }; the channel
+ *                      channel }                          carries the output as base64
+ *                                                         strings (N-WP26s), and the shell
  *                                                         decides the tab's folder (N-WP26)
  *   pane_context     {}                                  → the tabs, the view, the agent
  *   pane_set_view    { view }                            the grid's own view control
@@ -88,6 +89,21 @@ export function invoke<T>(cmd: string, args: Record<string, unknown>): Promise<T
   return tauri().invoke<T>(cmd, args);
 }
 
+/**
+ * N-WP26s: the generation the shell gave this page in its first `pane_context`. Every
+ * `pane_open` names it, and the shell refuses one that names a generation a reload has
+ * ended — so a terminal asked for by a page that is gone is never opened.
+ */
+let pageGeneration: number | undefined;
+
+export function setGeneration(generation: number | undefined): void {
+  if (pageGeneration === undefined && typeof generation === 'number') pageGeneration = generation;
+}
+
+export function generation(): number | undefined {
+  return pageGeneration;
+}
+
 export function channel<T>(): Channel<T> {
   const { Channel: Make } = tauri();
   return new Make<T>();
@@ -95,8 +111,9 @@ export function channel<T>(): Channel<T> {
 
 /**
  * N-WP26: call `handler` whenever the shell says something changed. The event's payload is
- * ignored on purpose — any page holding `core:default` can emit an event, the canvas
- * included — so the handler asks the shell again through `pane_context`.
+ * ignored on purpose — a page holding `core:default` could emit an event, the canvas
+ * included, and although N-WP26s took that permission from both pages the rule stays — so
+ * the handler asks the shell again through `pane_context`.
  */
 export function onChanged(handler: () => void): void {
   const events = (globalThis as { __TAURI__?: TauriGlobal }).__TAURI__?.event;

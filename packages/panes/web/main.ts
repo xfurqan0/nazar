@@ -10,7 +10,7 @@
  * — the hidden one at login included — and a shell started then would be a process nobody
  * asked for.
  */
-import { available, calls, invoke, onChanged } from './ipc.ts';
+import { available, calls, invoke, onChanged, setGeneration } from './ipc.ts';
 import { measureCell } from './measure.ts';
 import { webglContexts, xtermLoaded } from './terminal.ts';
 import type { PaneContext } from './view.ts';
@@ -59,6 +59,8 @@ async function start(): Promise<void> {
   page.wireViews();
 
   const context = await invoke<PaneContext>('pane_context', {});
+  // N-WP26s: this page's generation, named by every terminal it opens.
+  setGeneration(context.generation);
   page.setContext(context);
   // The shell says when the canvas's tabs, the view or the switches changed; the event
   // carries nothing, and the page asks again.

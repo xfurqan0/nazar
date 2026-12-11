@@ -36,6 +36,7 @@
 //! (`capabilities/*.json`) — and the rule stays: each page treats `panes-changed` as "ask
 //! again" and reads the state through its own command.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -164,11 +165,29 @@ fn all_tab(name: &str) -> TabEntry {
 pub struct Switches {
     runtime: Mutex<Runtime>,
     tabs: Mutex<Tabs>,
+    /// N-WP26s: whether each project tab's folder could be found, as last looked at.
+    folders: Mutex<FolderLooks>,
     /// The webview that last had the keyboard (`webviews.rs` records it from WebView2's own
     /// focus events).
     last_focus: Mutex<Pane>,
     /// Held while a change is applied, so two clicks cannot create two webviews.
     gate: Mutex<()>,
+}
+
+/// N-WP26s: the project tabs' folders, looked at **off the window's thread**.
+///
+/// Asking whether a folder exists can take as long as Windows likes — a root on a mapped
+/// drive that is offline waits for the network — and `pane_context` used to ask for every
+/// project tab, up to 256, on the thread that draws the window, every time the panes page
+/// asked again. Now the folders are looked at on a thread of their own when the canvas's tabs
+/// change and after a terminal opens, one look at a time, and `pane_context` reads the last
+/// answer. A root not looked at yet reads as found until the look ends, which tells the panes
+/// page to ask again.
+#[derive(Default)]
+struct FolderLooks {
+    fell_back: HashMap<String, bool>,
+    running: bool,
+    again: bool,
 }
 
 impl Switches {
@@ -269,6 +288,12 @@ fn state(app: &AppHandle, refused: Option<&'static str>) -> PanesState {
 /// (`webviews::from_canvas_page`), since the capability matches any loopback port.
 pub(crate) fn from_canvas(webview: &Webview) -> Result<(), String> {
     crate::webviews::from_canvas_page(webview)
+}
+
+/// Whether the module is on now.
+pub(crate) fn module_on(app: &AppHandle) -> bool {
+    app.try_state::<Switches>()
+        .is_some_and(|switches| switches.runtime().enabled)
 }
 
 /// The three switches and the view, as they are.
@@ -525,8 +550,75 @@ pub fn set_tabs(
     };
     if changed {
         let _ = app.emit_to(EventTarget::webview(PANES), CHANGED_EVENT, ());
+        look_at_folders(&app);
     }
     Ok(())
+}
+
+/// N-WP26s: look at every project tab's folder on a thread of its own, and tell the panes
+/// page when an answer changed. One look at a time; a request during one runs another after.
+pub fn look_at_folders(app: &AppHandle) {
+    let Some(switches) = app.try_state::<Switches>() else {
+        return;
+    };
+    {
+        let Ok(mut looks) = switches.folders.lock() else {
+            return;
+        };
+        if looks.running {
+            looks.again = true;
+            return;
+        }
+        looks.running = true;
+    }
+    let handle = app.clone();
+    let spawned = std::thread::Builder::new()
+        .name("nazar-tab-folders".into())
+        .spawn(move || {
+            let switches = handle.state::<Switches>();
+            loop {
+                let roots: Vec<String> = switches
+                    .tabs
+                    .lock()
+                    .map(|tabs| {
+                        tabs.list
+                            .iter()
+                            .filter(|tab| tab.kind == TabKind::Project)
+                            .map(|tab| tab.root.clone())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let home = home(&handle);
+                let looked: HashMap<String, bool> = roots
+                    .into_iter()
+                    .map(|root| {
+                        let fell_back = tab_folder(&root, home.as_deref(), &Path::is_dir).fell_back;
+                        (root, fell_back)
+                    })
+                    .collect();
+                let (changed, again) = match switches.folders.lock() {
+                    Ok(mut looks) => {
+                        let changed = looks.fell_back != looked;
+                        looks.fell_back = looked;
+                        let again = std::mem::take(&mut looks.again);
+                        looks.running = again;
+                        (changed, again)
+                    }
+                    Err(_) => (false, false),
+                };
+                if changed {
+                    let _ = handle.emit_to(EventTarget::webview(PANES), CHANGED_EVENT, ());
+                }
+                if !again {
+                    return;
+                }
+            }
+        });
+    if spawned.is_err()
+        && let Ok(mut looks) = switches.folders.lock()
+    {
+        looks.running = false;
+    }
 }
 
 /* ------------------------------------------------------------------ *
@@ -559,13 +651,18 @@ pub struct PaneContext {
     links: Vec<crate::links::PaneLinkOut>,
     /// N-WP27: the pane the canvas last asked to be shown, with a serial the page compares.
     reveal: Option<crate::links::Reveal>,
+    /// N-WP26s: the generation this page names when it opens a terminal. A reload — or the
+    /// module going off and on — starts a new one, and a request naming an older one opens
+    /// nothing.
+    generation: u64,
 }
 
 fn home(app: &AppHandle) -> Option<std::path::PathBuf> {
     app.path().home_dir().ok()
 }
 
-/// The panes page's view of the module.
+/// The panes page's view of the module. Reads only what the shell already holds: no disk
+/// (N-WP26s, `FolderLooks`).
 pub fn context(app: &AppHandle) -> PaneContext {
     let switches = app.state::<Switches>();
     let tabs = switches
@@ -573,11 +670,19 @@ pub fn context(app: &AppHandle) -> PaneContext {
         .lock()
         .map(|tabs| tabs.clone())
         .unwrap_or_default();
-    let home = home(app);
+    let looked = switches
+        .folders
+        .lock()
+        .map(|looks| looks.fell_back.clone())
+        .unwrap_or_default();
     let (links, reveal) = crate::links::for_page(app);
+    let generation = app
+        .try_state::<crate::panes::Terminals>()
+        .map_or(0, |terminals| terminals.generation());
     PaneContext {
         links,
         reveal,
+        generation,
         view: switches.runtime().view.as_str(),
         agent: settings(app).agent.as_str(),
         debug: cfg!(debug_assertions),
@@ -590,7 +695,7 @@ pub fn context(app: &AppHandle) -> PaneContext {
                 name: tab.name.clone(),
                 kind: tab.kind.as_str(),
                 fell_back: tab.kind == TabKind::Project
-                    && tab_folder(&tab.root, home.as_deref(), &Path::is_dir).fell_back,
+                    && looked.get(&tab.root).copied().unwrap_or(false),
             })
             .collect(),
     }

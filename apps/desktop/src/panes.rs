@@ -2,16 +2,24 @@
 //! close it — and nothing it starts outlives the shell.
 //!
 //! ```text
-//!   panes page ── pane_open {tab, cols, rows, channel} ──▶ {id, fellBack}
+//!   panes page ── pane_open {tab, cols, rows, generation, channel} ──▶ {id, fellBack}
 //!              ── pane_write {id, data} / pane_write_bytes {id, data: [u8]}
 //!              ── pane_resize {id, cols, rows} / pane_close {id}
 //!              ── pane_ack {id, bytes}                       (N-WP25: parsed by xterm.js)
 //!              ── pane_context / pane_set_view {view}        (N-WP26: the tabs, the view)
 //!
-//!   ConPTY ──read 64 KiB──▶ reader thread ──▶ buffer ──▶ sender thread ──Raw──▶ Channel
-//!            ▲ waits while ACK_WINDOW is unacknowledged   (at most one send per FRAME while busy)
+//!   ConPTY ──read 64 KiB──▶ reader thread ──▶ buffer ──▶ sender thread ──"base64"…──▶ Channel
+//!            ▲ waits while ACK_WINDOW is unacknowledged   (at most one batch per FRAME while busy,
+//!                                                          each in messages of ≤ 6,000 bytes)
+//!   page ──pane_write──▶ InputQueue ──its own thread──▶ ConPTY's input    (N-WP26s: in order)
 //!   shell ──exit──▶ waiter thread ──▶ ClosePseudoConsole ──▶ EOF ──▶ {"exit": code} ──▶ Channel
 //! ```
+//!
+//! **Output never leaves the panes webview (N-WP26s).** A channel message Tauri 2.11 judges
+//! too large to hand to the page directly waits in one queue the whole application shares,
+//! and any webview can fetch from it by number — the canvas's included. So every output
+//! message is a JSON string of base64 under Tauri's limit for direct delivery
+//! (`nazar_shell::panes::output_messages`), and no terminal byte ever enters that queue.
 //!
 //! **Back-pressure (N-WP25).** The page acknowledges every byte once xterm.js has parsed it,
 //! and a terminal's reader stops reading while `nazar_shell::panes::ACK_WINDOW` or more is
@@ -29,9 +37,9 @@
 //! in `nazar_shell::panes`, where it is tested on three operating systems. What is here is
 //! the half that needs a pseudo-terminal and a kernel.
 //!
-//! **One `Channel` per terminal, raw bytes.** Tauri's events are for small JSON payloads;
-//! a channel is an ordered stream, and N-WP22 measured one keeping up with ConPTY's own
-//! speed. The bytes go from here to the panes page and nowhere else: never through the
+//! **One `Channel` per terminal.** Tauri's events are for small JSON payloads; a channel is
+//! an ordered stream, and N-WP22 measured one keeping up with ConPTY's own speed (with raw
+//! bytes; N-WP26s moved it to base64 strings and measured again, `docs/PROJECT.md` §8). The bytes go from here to the panes page and nowhere else: never through the
 //! Node server, never onto the SSE wire, never parsed (`docs/PANES.md`, "What it
 //! inherits"). The last message on a channel is `{"exit": <code or null>}`, sent after
 //! the last byte, so the page can tell a terminal that ended from one that is quiet.
@@ -47,7 +55,7 @@
 //! measured. Everywhere else every command answers with a sentence and spawns nothing;
 //! N-WP29 is the port.
 
-use nazar_shell::panes::working_directory;
+use nazar_shell::panes::{OPEN_FAILED, working_directory};
 use nazar_shell::views::PaneView;
 use serde::Serialize;
 use serde_json::json;
@@ -92,43 +100,71 @@ pub struct Opened {
 /// N-WP24's acceptance; a release build refuses it.
 ///
 /// And the agent switches: with `claude` or `codex` on, the shell starts that program first.
+///
+/// **N-WP26s.** `generation` is the one `pane_context` gave this page: a request a page made
+/// before it reloaded — or before the module went off and on — opens nothing. The module off
+/// opens nothing either. The folder is looked at and the shell spawned on a blocking thread,
+/// never on the threads every terminal's commands share. And whatever goes wrong, the page
+/// is told a fixed sentence: a spawn's own error can carry the folder.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn pane_open(
     app: AppHandle,
     webview: Webview,
-    terminals: State<'_, Terminals>,
     tab: Option<String>,
     cwd: Option<String>,
     cols: u16,
     rows: u16,
+    generation: u64,
     channel: Channel<InvokeResponseBody>,
 ) -> Result<Opened, String> {
     from_panes(&webview)?;
-    let folder = match cwd {
-        Some(cwd) if cfg!(debug_assertions) => working_directory(
-            &cwd,
-            app.path().home_dir().ok().as_deref(),
-            &std::path::Path::is_dir,
-        ),
-        Some(_) => {
-            return Err("a terminal opens in its tab's folder, which the shell decides".into());
-        }
-        None => switches::folder_for(&app, tab.as_deref()),
-    };
+    if !switches::module_on(&app) {
+        return Err("the terminals are switched off".into());
+    }
+    if cwd.is_some() && !cfg!(debug_assertions) {
+        return Err("a terminal opens in its tab's folder, which the shell decides".into());
+    }
     let agent = switches::agent_command(&app);
-    let id = terminals.open(&app, &folder, agent.as_deref(), cols, rows, channel)?;
+    let handle = app.clone();
+    let opened = tauri::async_runtime::spawn_blocking(move || {
+        let folder = match cwd {
+            Some(cwd) => working_directory(
+                &cwd,
+                handle.path().home_dir().ok().as_deref(),
+                &std::path::Path::is_dir,
+            ),
+            None => switches::folder_for(&handle, tab.as_deref()),
+        };
+        let terminals = handle.state::<Terminals>();
+        terminals.open(
+            &handle,
+            generation,
+            &folder,
+            agent.as_deref(),
+            cols,
+            rows,
+            &channel,
+        )
+    })
+    .await
+    .map_err(|_| OPEN_FAILED.to_owned())??;
     // N-WP27: a new shell can be what a known session runs under.
     crate::links::poke(&app);
-    Ok(Opened {
-        id,
-        fell_back: folder.fell_back,
-    })
+    // N-WP26s: a folder found or missing now may not have been when the tabs arrived.
+    switches::look_at_folders(&app);
+    Ok(opened)
 }
 
 /// N-WP26: the tabs, the view and the agent switch, as the panes page draws them.
+///
+/// N-WP26s: asynchronous, so it never runs on the window's own thread; it reads what the
+/// shell already knows and looks at no disk (`switches::context`).
 #[tauri::command]
-pub fn pane_context(app: AppHandle, webview: Webview) -> Result<switches::PaneContext, String> {
+pub async fn pane_context(
+    app: AppHandle,
+    webview: Webview,
+) -> Result<switches::PaneContext, String> {
     from_panes(&webview)?;
     Ok(switches::context(&app))
 }
@@ -147,6 +183,10 @@ pub async fn pane_set_view(
 }
 
 /// Type into a terminal: keys, a paste, or the terminal's answer to a query.
+///
+/// N-WP26s: queued behind everything typed before it and written by the terminal's own
+/// thread (`nazar_shell::panes::InputQueue`), so a program that stops reading its input
+/// blocks nothing but its own terminal's typing.
 #[tauri::command]
 pub async fn pane_write(
     webview: Webview,
@@ -186,26 +226,29 @@ pub async fn pane_ack(
 /// Give a terminal a new size. The page sends it once a resize has settled.
 #[tauri::command]
 pub async fn pane_resize(
+    app: AppHandle,
     webview: Webview,
-    terminals: State<'_, Terminals>,
     id: u32,
     cols: u16,
     rows: u16,
 ) -> Result<(), String> {
     from_panes(&webview)?;
-    terminals.resize(id, cols, rows)
+    // N-WP26s: off the shared threads, like everything that waits on ConPTY.
+    tauri::async_runtime::spawn_blocking(move || app.state::<Terminals>().resize(id, cols, rows))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 /// Close a terminal: its shell and everything the shell started end.
 #[tauri::command]
-pub async fn pane_close(
-    app: AppHandle,
-    webview: Webview,
-    terminals: State<'_, Terminals>,
-    id: u32,
-) -> Result<(), String> {
+pub async fn pane_close(app: AppHandle, webview: Webview, id: u32) -> Result<(), String> {
     from_panes(&webview)?;
-    let closed = terminals.close(id);
+    // N-WP26s: ending a job and closing a pseudo-console can wait; not on the shared threads.
+    let handle = app.clone();
+    let closed =
+        tauri::async_runtime::spawn_blocking(move || handle.state::<Terminals>().close(id))
+            .await
+            .map_err(|error| error.to_string())?;
     // N-WP27: whatever ran in it is linked to nothing now.
     crate::links::poke(&app);
     closed
@@ -242,7 +285,7 @@ fn exit_message(code: Option<u32>) -> InvokeResponseBody {
 
 #[cfg(windows)]
 mod platform {
-    use std::io::{Read, Write};
+    use std::io::Read;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Condvar, Mutex};
@@ -250,13 +293,14 @@ mod platform {
 
     use nazar_shell::link::{PaneShell, filetime_to_unix_ms};
     use nazar_shell::panes::{
-        ACK_WINDOW, Credit, FRAME, Pacer, READ_BUFFER, TerminalTable, WorkingDirectory, pty_size,
+        ACK_WINDOW, Credit, FRAME, InputQueue, Launch, OPEN_FAILED, Pacer, READ_BUFFER,
+        TerminalTable, WorkingDirectory, open_with_fallback, output_messages, pty_size,
         windows_shell, with_agent,
     };
     use nazar_shell::proc::{ProcessRow, ProcessTable, descendants};
     use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
-    use tauri::AppHandle;
     use tauri::ipc::{Channel, InvokeResponseBody};
+    use tauri::{AppHandle, Manager};
     use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
     use windows::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
@@ -273,10 +317,23 @@ mod platform {
         PROCESS_TERMINATE,
     };
 
-    use super::exit_message;
+    use super::{Opened, exit_message};
 
     fn err(error: impl std::fmt::Display) -> String {
         error.to_string()
+    }
+
+    /// A debug build's pause between a shell starting and its terminal joining the table, so
+    /// the acceptance can reload the page in that gap (N-WP26s). **Read only by a debug
+    /// build**; a release build never looks at it.
+    const OPEN_DELAY_VAR: &str = "NAZAR_PANES_OPEN_DELAY_MS";
+
+    fn open_delay() -> Option<std::time::Duration> {
+        if !cfg!(debug_assertions) {
+            return None;
+        }
+        let ms: u64 = std::env::var(OPEN_DELAY_VAR).ok()?.trim().parse().ok()?;
+        Some(std::time::Duration::from_millis(ms.min(30_000)))
     }
 
     /// Every terminal, and the one job object all of them are in.
@@ -295,7 +352,8 @@ mod platform {
         /// `None` once the shell has exited. Dropping it is `ClosePseudoConsole`, which is
         /// what ends the reader with an end-of-file.
         master: Mutex<Option<Box<dyn MasterPty + Send>>>,
-        writer: Mutex<Box<dyn Write + Send>>,
+        /// N-WP26s: what is typed, queued and written by a thread of this terminal's own.
+        input: InputQueue,
         killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
         /// This terminal's own job, nested inside [`Terminals::job`]: what closing one
         /// pane terminates, without touching the others.
@@ -394,6 +452,7 @@ mod platform {
             if let Ok(mut killer) = self.killer.lock() {
                 let _ = killer.kill();
             }
+            self.input.close();
             let master = self.master.lock().ok().and_then(|mut slot| slot.take());
             drop(master);
         }
@@ -416,27 +475,56 @@ mod platform {
                 .collect()
         }
 
+        /// N-WP26s: the generation a page must name to open a terminal (`pane_context`).
+        pub fn generation(&self) -> u64 {
+            self.table
+                .lock()
+                .map(|table| table.generation())
+                .unwrap_or(u64::MAX)
+        }
+
+        #[allow(clippy::too_many_arguments)]
         pub fn open(
             &self,
             app: &AppHandle,
+            generation: u64,
             folder: &WorkingDirectory,
             agent: Option<&str>,
             cols: u16,
             rows: u16,
-            channel: Channel<InvokeResponseBody>,
-        ) -> Result<u32, String> {
+            channel: &Channel<InvokeResponseBody>,
+        ) -> Result<Opened, String> {
             let (cols, rows) = pty_size(cols, rows)?;
-            let id = self.table.lock().map_err(err)?.reserve().map_err(err)?;
+            let id = self
+                .table
+                .lock()
+                .map_err(err)?
+                .reserve(generation)
+                .map_err(err)?;
             match self.spawn(app, id, folder, agent, cols, rows, channel) {
-                Ok(terminal) => {
+                Ok((terminal, fell_back)) => {
+                    if let Some(pause) = open_delay() {
+                        eprintln!(
+                            "nazar-desktop: terminal {id}: waiting {} ms before it joins the table",
+                            pause.as_millis()
+                        );
+                        std::thread::sleep(pause);
+                    }
                     let refused = self.table.lock().map_err(err)?.fill(id, terminal);
                     if let Err(terminal) = refused {
                         // Every terminal was closed while this one was opening — the page
-                        // reloaded — so this one goes too.
+                        // reloaded, or the module went off — and with them its reservation
+                        // (N-WP26s). It is ended here, job and all, before anything else
+                        // can reach it.
                         terminal.end();
+                        if cfg!(debug_assertions) {
+                            eprintln!(
+                                "nazar-desktop: terminal {id} ended as it opened: its page has gone"
+                            );
+                        }
                         return Err("the panes page reloaded while the terminal opened".into());
                     }
-                    Ok(id)
+                    Ok(Opened { id, fell_back })
                 }
                 Err(error) => {
                     if let Ok(mut table) = self.table.lock() {
@@ -447,6 +535,9 @@ mod platform {
             }
         }
 
+        /// Spawn the shell, confine it and start its pump. Answers the terminal and whether
+        /// it opened somewhere other than the folder asked for. **Every error is a fixed
+        /// sentence**: what portable-pty says can carry the folder (N-WP26s).
         #[allow(clippy::too_many_arguments)]
         fn spawn(
             &self,
@@ -456,15 +547,15 @@ mod platform {
             agent: Option<&str>,
             cols: u16,
             rows: u16,
-            channel: Channel<InvokeResponseBody>,
-        ) -> Result<Arc<Terminal>, String> {
-            if folder.fell_back {
-                // The folder itself is not printed: a debug console is still a place a
-                // path can be copied from into a bug report.
-                eprintln!(
-                    "nazar-desktop: terminal {id}: its folder was not found; opening at home"
-                );
-            }
+            channel: &Channel<InvokeResponseBody>,
+        ) -> Result<(Arc<Terminal>, bool), String> {
+            let failed = |step: &str| {
+                // What went wrong is not printed either: it can carry the folder.
+                if cfg!(debug_assertions) {
+                    eprintln!("nazar-desktop: terminal {id}: {step} failed");
+                }
+                OPEN_FAILED.to_owned()
+            };
             let shell = windows_shell(
                 std::env::var_os("PATH").as_deref(),
                 std::env::var_os("ProgramFiles")
@@ -498,17 +589,23 @@ mod platform {
                     pixel_width: 0,
                     pixel_height: 0,
                 })
-                .map_err(err)?;
-            let mut command = CommandBuilder::new(&launch.program);
-            command.args(&launch.args);
-            for (key, value) in &launch.env {
-                command.env(key, value);
-            }
-            if let Some(path) = &folder.path {
-                command.cwd(path);
-            }
+                .map_err(|_| failed("opening a pseudo-console"))?;
 
-            let mut child = pair.slave.spawn_command(command).map_err(err)?;
+            // N-WP26s: a folder `is_dir` accepted can still refuse to be a process's current
+            // directory — one longer than `CreateProcessW` takes, above all — and then the
+            // shell opens at home and the page is told it fell back.
+            let home = app.path().home_dir().ok().filter(|home| home.is_dir());
+            let (mut child, at) = open_with_fallback(folder, home.as_deref(), |at| {
+                pair.slave.spawn_command(command(&launch, at))
+            })
+            .map_err(|_| failed("starting the shell"))?;
+            if at.fell_back {
+                // The folder itself is not printed: a debug console is still a place a
+                // path can be copied from into a bug report.
+                eprintln!(
+                    "nazar-desktop: terminal {id}: its folder was not found or would not open; opening at home"
+                );
+            }
             let spawned = Instant::now();
             let (tree, born) = match self.confine(child.as_ref(), spawned) {
                 Ok(confined) => confined,
@@ -517,15 +614,24 @@ mod platform {
                     // that is the one thing this module promises it will not do. So it is
                     // not run at all.
                     let _ = child.kill();
-                    return Err(format!(
-                        "the terminal could not be confined, so it was ended: {error}"
-                    ));
+                    if cfg!(debug_assertions) {
+                        eprintln!("nazar-desktop: terminal {id} could not be confined: {error}");
+                    }
+                    return Err("the terminal could not be confined, so it was ended".into());
                 }
             };
             drop(pair.slave);
 
-            let reader = pair.master.try_clone_reader().map_err(err)?;
-            let writer = pair.master.take_writer().map_err(err)?;
+            let reader = pair
+                .master
+                .try_clone_reader()
+                .map_err(|_| failed("reading the pseudo-console"))?;
+            let writer = pair
+                .master
+                .take_writer()
+                .map_err(|_| failed("writing to the pseudo-console"))?;
+            let input = InputQueue::start(writer, format!("nazar-pane-{id}-input"))
+                .map_err(|_| failed("starting the input thread"))?;
             let killer = child.clone_killer();
             let flow = Flow::new();
             // N-WP27: what a session is linked to. A shell whose creation time could not be
@@ -535,13 +641,13 @@ mod platform {
                     terminal: id,
                     pid,
                     created_ms,
-                    folder: folder.path.clone(),
+                    folder: at.path.clone(),
                 }),
                 _ => None,
             };
             let terminal = Arc::new(Terminal {
                 master: Mutex::new(Some(pair.master)),
-                writer: Mutex::new(writer),
+                input,
                 killer: Mutex::new(killer),
                 tree,
                 flow: Arc::clone(&flow),
@@ -550,7 +656,7 @@ mod platform {
             });
 
             let exit = Arc::new(Mutex::new(None::<u32>));
-            pump(reader, channel, Arc::clone(&exit), flow);
+            pump(reader, channel.clone(), Arc::clone(&exit), flow);
 
             // The waiter. ConPTY keeps its output pipe open after the shell exits, until
             // the pseudo-console is closed; so the reader would wait for ever on a shell
@@ -573,9 +679,9 @@ mod platform {
                         // N-WP27: a shell that exited links nothing any more.
                         crate::links::poke(&app);
                     })
-                    .map_err(err)?;
+                    .map_err(|_| failed("starting the waiter thread"))?;
             }
-            Ok(terminal)
+            Ok((terminal, at.fell_back))
         }
 
         /// Put a just-spawned shell in the job every terminal shares and in a job of its
@@ -641,11 +747,10 @@ mod platform {
             Ok((tree, shell_born))
         }
 
+        /// Queue typed bytes behind everything typed before them; never waits for the
+        /// program to read them (N-WP26s).
         pub fn write(&self, id: u32, data: &[u8]) -> Result<(), String> {
-            let terminal = self.get(id)?;
-            let mut writer = terminal.writer.lock().map_err(err)?;
-            writer.write_all(data).map_err(err)?;
-            writer.flush().map_err(err)
+            self.get(id)?.input.send(data).map_err(err)
         }
 
         pub fn ack(&self, id: u32, bytes: u64) -> Result<(), String> {
@@ -716,6 +821,19 @@ mod platform {
                 .cloned()
                 .ok_or_else(|| format!("no terminal {id}"))
         }
+    }
+
+    /// The command portable-pty spawns: the launch, in a folder.
+    fn command(launch: &Launch, at: &WorkingDirectory) -> CommandBuilder {
+        let mut command = CommandBuilder::new(&launch.program);
+        command.args(&launch.args);
+        for (key, value) in &launch.env {
+            command.env(key, value);
+        }
+        if let Some(path) = &at.path {
+            command.cwd(path);
+        }
+        command
     }
 
     /// The reader and the pacing sender for one terminal. The sender ends after the reader
@@ -792,10 +910,15 @@ mod platform {
                 if batch.is_empty() {
                     continue;
                 }
-                // A page that has gone cannot be sent to; the terminal is closed by the
-                // page-load hook in `webviews.rs` or by Quit, not from here.
-                if channel.send(InvokeResponseBody::Raw(batch)).is_err() {
-                    return;
+                // N-WP26s: as JSON strings small enough for Tauri to hand each straight to
+                // the panes page (`output_messages`); a larger message would wait in a queue
+                // any webview can fetch from. A page that has gone cannot be sent to; the
+                // terminal is closed by the page-load hook in `webviews.rs` or by Quit, not
+                // from here.
+                for message in output_messages(&batch) {
+                    if channel.send(InvokeResponseBody::Json(message)).is_err() {
+                        return;
+                    }
                 }
                 pacer.sent(Instant::now());
             }
@@ -1014,15 +1137,21 @@ mod platform {
             Vec::new()
         }
 
+        pub fn generation(&self) -> u64 {
+            0
+        }
+
+        #[allow(clippy::too_many_arguments)]
         pub fn open(
             &self,
             _app: &AppHandle,
+            _generation: u64,
             _folder: &WorkingDirectory,
             _agent: Option<&str>,
             _cols: u16,
             _rows: u16,
-            _channel: Channel<InvokeResponseBody>,
-        ) -> Result<u32, String> {
+            _channel: &Channel<InvokeResponseBody>,
+        ) -> Result<super::Opened, String> {
             Err(NOT_YET.to_owned())
         }
 
@@ -1340,6 +1469,15 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// N-WP26s: the page reads output as the shell now sends it — base64 strings — and names
+    /// its generation when it opens a terminal.
+    #[test]
+    fn the_page_reads_output_as_strings_and_names_its_generation() {
+        let page = page_sources();
+        assert!(page.contains("typeof message === 'string'"));
+        assert!(page.contains("generation"));
     }
 
     #[test]

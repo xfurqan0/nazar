@@ -21,7 +21,17 @@ import type { ITerminalInitOnlyOptions, ITerminalOptions, Terminal } from '@xter
 import type { WebglAddon } from '@xterm/addon-webgl';
 
 import type { PtySize } from '../src/grid.ts';
-import { channel, invoke } from './ipc.ts';
+import { channel, generation, invoke } from './ipc.ts';
+
+/** Standard base64 to bytes: the platform's decoder where it has one, `atob` otherwise. */
+export function fromBase64(text: string): Uint8Array {
+  const native = (Uint8Array as unknown as { fromBase64?: (text: string) => Uint8Array }).fromBase64;
+  if (typeof native === 'function') return native(text);
+  const binary = atob(text);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+}
 
 interface XtermGlobals {
   readonly Terminal?: new (options?: ITerminalOptions & ITerminalInitOnlyOptions) => Terminal;
@@ -230,6 +240,7 @@ export class PaneTerminal {
         tab: this.tab,
         cols: this.openedAt.cols,
         rows: this.openedAt.rows,
+        generation: generation(),
         channel: output,
       });
       this.id = opened.id;
@@ -254,8 +265,11 @@ export class PaneTerminal {
 
   private receive(message: unknown): void {
     if (this.closed) return;
-    if (message instanceof ArrayBuffer) {
-      const bytes = new Uint8Array(message);
+    // N-WP26s: output arrives as base64 strings, each small enough for Tauri to hand straight
+    // to this page; a larger message would have waited where any webview could fetch it.
+    // Bytes are still read, for a shell that sends them.
+    const bytes = typeof message === 'string' ? fromBase64(message) : message instanceof ArrayBuffer ? new Uint8Array(message) : null;
+    if (bytes !== null) {
       const length = bytes.length;
       this.stats.received += length;
       this.stats.messages += 1;
