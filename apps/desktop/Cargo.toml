@@ -78,6 +78,11 @@ tauri = { version = "~2.11", features = ["unstable"] }
 # graph — it is how wry talks to WebView2 — and named here at the version wry uses, so the
 # controller wry hands out and the handler built here are the same types.
 webview2-com = "0.38"
+# N-WP26s: the `cast` that reaches WebView2's third settings interface, to turn the browser's
+# reload keys off in the panes page (`webviews.rs`). Already in the graph — the version
+# webview2-com 0.38 is built on — and named here so the trait and the interfaces it casts
+# are the same types; it moves with webview2-com.
+windows-core = "0.61"
 
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.62"

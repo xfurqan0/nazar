@@ -120,6 +120,46 @@ mod platform {
     use super::{CANVAS, MAIN_WINDOW, PANES, allowed, canvas_may_navigate_to, main_config};
     use crate::switches::{Runtime, Switches, label};
 
+    /// N-WP26s: turn off the keys WebView2 keeps for a browser — F5 and Ctrl+R reload,
+    /// Ctrl+F find, Ctrl+P print, zoom, DevTools — in the panes page. A reload there ends
+    /// every terminal (its output channels belonged to the page that went), and a terminal is
+    /// where F5 belongs to the program. Editing keys — Ctrl+C, Ctrl+V, Ctrl+A — are not
+    /// browser keys and keep working; the page's own Ctrl+Shift shortcuts are the page's.
+    /// Tauri 2.11 has no builder option for it, so it is WebView2's own setting.
+    fn browser_keys_off(webview: &Webview) {
+        let _ = webview.with_webview(|platform| {
+            // SAFETY: the controller is the live one wry holds for this webview, and
+            // `with_webview` runs this on the thread that owns it. Every call is checked.
+            let done = unsafe {
+                platform
+                    .controller()
+                    .CoreWebView2()
+                    .and_then(|core| core.Settings())
+                    .and_then(|settings| {
+                        windows_core::Interface::cast::<
+                            webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3,
+                        >(&settings)
+                    })
+                    .and_then(|settings| {
+                        settings.SetAreBrowserAcceleratorKeysEnabled(false)?;
+                        let mut on = windows_core::BOOL::default();
+                        settings.AreBrowserAcceleratorKeysEnabled(&mut on)?;
+                        Ok(on.as_bool())
+                    })
+            };
+            if cfg!(debug_assertions) {
+                eprintln!(
+                    "nazar-desktop: the panes page's browser keys: {}",
+                    match done {
+                        Ok(false) => "off",
+                        Ok(true) => "still on",
+                        Err(_) => "could not be turned off",
+                    }
+                );
+            }
+        });
+    }
+
     /// The panes page, from the shell's own assets.
     const PANES_PAGE: &str = "panes.html";
 
@@ -246,6 +286,7 @@ mod platform {
         // Created hidden in effect: `lay_out` shows it where the view says, and hides it in
         // the canvas view, before the page has drawn anything.
         watch_focus(&panes, Pane::Panes);
+        browser_keys_off(&panes);
         Ok(())
     }
 

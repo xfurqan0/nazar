@@ -16,6 +16,12 @@ import { webglContexts, xtermLoaded } from './terminal.ts';
 import type { PaneContext } from './view.ts';
 import { CHROME, GridPage, metricsFor } from './view.ts';
 
+/** The keys a browser reloads a page with: F5 and Ctrl+F5, Ctrl+R and Ctrl+Shift+R, the refresh key. */
+function reloads(event: KeyboardEvent): boolean {
+  if (event.key === 'F5' || event.key === 'BrowserRefresh') return true;
+  return event.ctrlKey && !event.altKey && !event.metaKey && event.code === 'KeyR';
+}
+
 function element<T extends HTMLElement>(id: string, kind: new () => T): T {
   const found = document.getElementById(id);
   if (!(found instanceof kind)) throw new Error(`the page has no #${id}`);
@@ -79,6 +85,26 @@ async function start(): Promise<void> {
 
   add.addEventListener('click', () => page.add());
   evenOut.addEventListener('click', () => page.evenOut());
+
+  // N-WP26s: reloading this page ends every terminal, so nothing on it reloads it. The shell
+  // turns WebView2's browser keys off for this webview; this is the page's half, for a
+  // runtime where that setting did not take — and it runs in the capture phase, before
+  // xterm.js, so F5 in a terminal is the program's key and never the page's. The browser's
+  // own menu is kept inside a terminal, where it is the text field's (copy, paste) and has
+  // no Reload; everywhere else on the page it is not shown.
+  window.addEventListener(
+    'keydown',
+    (event) => {
+      if (reloads(event) && !(event.target instanceof Element && event.target.closest('.xterm') !== null)) {
+        event.preventDefault();
+      }
+    },
+    { capture: true },
+  );
+  document.addEventListener('contextmenu', (event) => {
+    if (event.target instanceof Element && event.target.closest('.xterm') !== null) return;
+    event.preventDefault();
+  });
 
   // Shortcuts typed outside a terminal; inside one, the terminal hands them over itself.
   document.addEventListener('keydown', (event) => {
