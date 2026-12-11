@@ -119,7 +119,12 @@ export function endOwn(pid) {
  * Start the build hidden, with a throwaway `NAZAR_HOME` under `scratch` and WebView2's
  * DevTools on a free port, and connect to it.
  */
-export async function launch(exe, scratch, name, extraArgs, { cwd = scratch, env = {} } = {}) {
+export async function launch(exe, scratch, name, extraArgs, { cwd = scratch, env = {}, unset = [] } = {}) {
+  // Variables the build must not inherit from whatever started this script (N-WP26s's shim
+  // check needs `NoDefaultCurrentDirectoryInExePath` absent, as it is on a default Windows).
+  const inherited = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !unset.some((gone) => gone.toLowerCase() === key.toLowerCase())),
+  );
   const port = await freePort();
   const home = path.join(scratch, `home-${name}`);
   mkdirSync(home, { recursive: true });
@@ -130,7 +135,7 @@ export async function launch(exe, scratch, name, extraArgs, { cwd = scratch, env
   const child = spawn(exe, ['--hidden', ...extraArgs], {
     cwd,
     env: {
-      ...process.env,
+      ...inherited,
       NAZAR_HOME: home,
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
       ...env,

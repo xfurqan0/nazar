@@ -161,12 +161,23 @@ const HELPER = String.raw`(() => {
         core.invoke('pane_ack', { id: t.id, bytes }).catch(() => {});
       };
       const channel = new core.Channel();
+      // N-WP26s: output is base64 strings, each small enough to be handed straight to this
+      // page; raw bytes are still read, for a build from before.
+      const bytesOf = (m) => {
+        if (m instanceof ArrayBuffer) return new Uint8Array(m);
+        if (typeof m !== 'string') return null;
+        const binary = atob(m);
+        const out = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) out[i] = binary.charCodeAt(i);
+        return out;
+      };
       channel.onmessage = (m) => {
-        if (m instanceof ArrayBuffer) {
+        const bytes = bytesOf(m);
+        if (bytes !== null) {
           t.messages += 1;
-          t.bytes += m.byteLength;
-          t.unacked += m.byteLength;
-          const text = decoder.decode(m, { stream: true });
+          t.bytes += bytes.byteLength;
+          t.unacked += bytes.byteLength;
+          const text = decoder.decode(bytes, { stream: true });
           if (text.includes('\x1b[6n')) answer('\x1b[1;1R');
           t.raw += text;
           ack();
@@ -177,7 +188,9 @@ const HELPER = String.raw`(() => {
       const opened = performance.now();
       // N-WP26: the answer is { id, fellBack }, and cwd is a debug build's override; the
       // page itself names a tab and the shell decides the folder.
-      t.id = (await core.invoke('pane_open', { cwd, cols, rows, channel })).id;
+      // N-WP26s: the page's generation, which every pane_open names.
+      const { generation } = await core.invoke('pane_context', {});
+      t.id = (await core.invoke('pane_open', { cwd, cols, rows, generation, channel })).id;
       t.openMs = performance.now() - opened;
       for (const data of t.early.splice(0)) await core.invoke('pane_write', { id: t.id, data });
       ack();

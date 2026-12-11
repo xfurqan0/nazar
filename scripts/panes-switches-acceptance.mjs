@@ -612,7 +612,7 @@ async function releaseCheck() {
     const named = await run(
       app,
       panes,
-      `window.__TAURI__.core.invoke('pane_open', { cwd: 'C:\\\\', cols: 80, rows: 24, channel: new window.__TAURI__.core.Channel() }).then((v) => ({ ok: true, v }), (e) => ({ ok: false, e: String(e) }))`,
+      `window.__TAURI__.core.invoke('pane_open', { cwd: 'C:\\\\', cols: 80, rows: 24, generation: ${Number(context.value?.generation ?? 0)}, channel: new window.__TAURI__.core.Channel() }).then((v) => ({ ok: true, v }), (e) => ({ ok: false, e: String(e) }))`,
       true,
     );
     check('release: pane_open refuses a folder named by the page', named.ok === false && /tab's folder/u.test(named.e), named);
