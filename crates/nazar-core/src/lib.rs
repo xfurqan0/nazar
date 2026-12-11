@@ -113,5 +113,16 @@ pub mod task_text;
 pub mod transcript_tailer;
 pub mod wire;
 
+// Lane A: Claude live sessions and history.
+pub mod agent_tree;
+pub mod claude_agents;
+pub mod history;
+pub mod session_file;
+pub mod session_registry;
+pub mod session_tree;
+pub mod subagent_meta;
+pub mod transcript_extract;
+pub mod transcript_stats;
+
 /// The version every part of Nazar reports, from the workspace manifest.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
