@@ -175,7 +175,9 @@ const HELPER = String.raw`(() => {
         if (m && 'exit' in m) t.exit = m.exit;
       };
       const opened = performance.now();
-      t.id = await core.invoke('pane_open', { cwd, cols, rows, channel });
+      // N-WP26: the answer is { id, fellBack }, and cwd is a debug build's override; the
+      // page itself names a tab and the shell decides the folder.
+      t.id = (await core.invoke('pane_open', { cwd, cols, rows, channel })).id;
       t.openMs = performance.now() - opened;
       for (const data of t.early.splice(0)) await core.invoke('pane_write', { id: t.id, data });
       ack();
@@ -430,8 +432,16 @@ async function panesOn() {
       );
     }
 
-    // The page's own terminal: the grid page (N-WP25) opens one at home on load. It draws
-    // with WebGL, so its text is read from xterm.js's buffer rather than from the DOM.
+    // The page's own terminal. Since N-WP26 the grid page opens none by itself — with the
+    // module on it is created at every start, the hidden one at login included — so its
+    // New button is pressed, inside the page. It draws with WebGL, so its text is read from
+    // xterm.js's buffer rather than from the DOM.
+    for (let tries = 0; tries < 100; tries += 1) {
+      const ready = await evaluate(app.cdp, panes.session, `document.getElementById('status')?.dataset.ready === 'true'`);
+      if (ready) break;
+      await sleep(100);
+    }
+    await evaluate(app.cdp, panes.session, `document.getElementById('new').click(); true`);
     let own = null;
     let ownRows = [];
     for (let tries = 0; tries < 100; tries += 1) {

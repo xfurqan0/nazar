@@ -358,6 +358,18 @@ async function start(name) {
   if (panesPage === null) throw new Error(`${name}: the panes page never loaded`);
   const client = setClientSize(app.pid, SCREEN.w, SCREEN.h);
   const d = driver(app, panesPage);
+  // Since N-WP26 the page opens no terminal by itself, so the first one comes from its New
+  // button, pressed inside the page once the grid is ready and the window at 1920 x 1080.
+  let loaded = null;
+  for (const end = Date.now() + 30000; Date.now() < end && loaded === null; ) {
+    const ready = await d.run(`document.getElementById('status')?.dataset.ready === 'true' && window.__nazarPanes !== undefined`);
+    if (ready) loaded = await d.waitFor((s) => s.box.w === SCREEN.w, 10000);
+    else await sleep(100);
+  }
+  if (loaded !== null) {
+    const at = await centreOfElement(d, '#new');
+    await d.click(at.x, at.y);
+  }
   const ready = await d.waitFor(
     (s) => s.box.w === SCREEN.w && s.panes.length === 1 && s.panes[0].id !== null && s.panes[0].told !== null,
     30000,
@@ -402,7 +414,7 @@ async function gestures() {
   let killed = false;
   try {
     check('the build window stays hidden, with a 1920 x 1080 client', client.clientWidth === SCREEN.w && client.clientHeight === SCREEN.h && client.visible === false, client);
-    check('the page opened one terminal and told it its size once', ready !== null, ready?.panes?.[0]);
+    check('the first terminal, from the New button, was told its size once', ready !== null, ready?.panes?.[0]);
     if (ready === null) return;
     results.gestures.metrics = ready.metrics;
     results.gestures.cell = await d.run('window.__nazarPanes.cell');
