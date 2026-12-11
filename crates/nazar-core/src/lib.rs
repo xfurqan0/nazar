@@ -93,13 +93,17 @@
 
 #![deny(unsafe_code)]
 
+pub mod agent_done;
 pub mod files;
 pub mod js;
 pub mod json;
 pub mod liveness;
+pub mod model;
 pub mod paths;
 pub mod project_slug;
+pub mod redact;
 pub mod task_text;
+pub mod wire;
 
 /// The version every part of Nazar reports, from the workspace manifest.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
