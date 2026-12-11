@@ -152,6 +152,15 @@ impl<T> TerminalTable<T> {
             .collect()
     }
 
+    /// Every open terminal, by id in ascending order; a reservation is not one yet. N-WP27's
+    /// link reads the shells through this.
+    pub fn open(&self) -> impl Iterator<Item = (u32, &T)> + '_ {
+        self.slots.iter().filter_map(|(id, slot)| match slot {
+            Slot::Open(value) => Some((*id, value)),
+            Slot::Opening => None,
+        })
+    }
+
     /// Open terminals and reservations together, which is what the limit counts.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -743,6 +752,20 @@ mod tests {
         table.release(id);
         assert_eq!(table.fill(id, "orphan"), Err("orphan"));
         assert_eq!(table.fill(99, "never reserved"), Err("never reserved"));
+    }
+
+    #[test]
+    fn the_open_terminals_are_listed_in_id_order_and_a_reservation_is_not_one() {
+        let mut table = TerminalTable::default();
+        let a = table.reserve().expect("room");
+        let opening = table.reserve().expect("room");
+        let c = table.reserve().expect("room");
+        table.fill(c, 'c').expect("reserved");
+        table.fill(a, 'a').expect("reserved");
+        let listed: Vec<(u32, char)> = table.open().map(|(id, v)| (id, *v)).collect();
+        assert_eq!(listed, [(a, 'a'), (c, 'c')]);
+        table.fill(opening, 'b').expect("reserved");
+        assert_eq!(table.open().count(), 3);
     }
 
     #[test]

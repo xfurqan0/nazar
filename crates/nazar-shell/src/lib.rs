@@ -22,6 +22,8 @@
 //!    also the folder a canvas tab's redacted root stands for, and how a switch puts an
 //!    agent in front of the shell.
 //! 6. **How is the window shared?** [`views`] holds N-WP26's view, agent and focus rules.
+//! 7. **Which pane does a session run in?** [`link`] holds N-WP27's answer: the process
+//!    tree for Claude, folder and start time for Codex, and what a linked pane shows.
 //!
 //! Keeping them here rather than in `apps/desktop` is not tidiness. It is what lets the
 //! whole of the jump ladder's reasoning be tested with fake data — a hand-written process
@@ -32,6 +34,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod link;
 pub mod node;
 pub mod panes;
 pub mod proc;

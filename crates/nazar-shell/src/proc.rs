@@ -131,11 +131,23 @@ const ROOT_PIDS: [u32; 2] = [0, 4];
 /// process has already exited, which is the common case on a canvas left open overnight.
 #[must_use]
 pub fn ancestors(table: &ProcessTable, pid: u32) -> Vec<Ancestor> {
+    ancestors_within(table, pid, MAX_DEPTH)
+}
+
+/// [`ancestors`] with a bound of the caller's choosing: `max_depth` steps above `pid` and
+/// no further, with the same cycle guard and the same stop at the machine's roots.
+///
+/// N-WP27 links a session to the terminal pane it runs in by finding the pane's shell in
+/// this chain, and a program typed into a pane can sit behind more wrappers than a terminal
+/// window ever does — `cmd /c`, a `.cmd` shim, `npx`, a nested shell — so the link walks
+/// further than the jump's eight steps (`crate::link::LINK_DEPTH`).
+#[must_use]
+pub fn ancestors_within(table: &ProcessTable, pid: u32, max_depth: usize) -> Vec<Ancestor> {
     let mut chain = Vec::new();
     let mut seen: HashSet<u32> = HashSet::new();
     let mut current = pid;
 
-    for depth in 0..=MAX_DEPTH {
+    for depth in 0..=max_depth {
         if ROOT_PIDS.contains(&current) || !seen.insert(current) {
             break;
         }
@@ -269,6 +281,22 @@ mod tests {
             "depth 0 through MAX_DEPTH inclusive"
         );
         assert_eq!(chain.last().expect("non-empty").depth, MAX_DEPTH);
+    }
+
+    #[test]
+    fn a_bound_of_the_caller_s_choosing_holds_too() {
+        let rows = (100..=140u32).map(|pid| ProcessRow::new(pid, pid + 1, format!("p{pid}.exe")));
+        let table = ProcessTable::from_rows(rows);
+        assert_eq!(ancestors_within(&table, 100, 16).len(), 17);
+        assert_eq!(
+            ancestors_within(&table, 100, 0).len(),
+            1,
+            "the process itself"
+        );
+        assert_eq!(
+            ancestors(&table, 100),
+            ancestors_within(&table, 100, MAX_DEPTH)
+        );
     }
 
     #[test]
