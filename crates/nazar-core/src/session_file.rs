@@ -79,14 +79,19 @@ pub fn is_session_file_name(name: &str) -> bool {
     session_file_digits(name).is_some()
 }
 
+/// The number a session file name encodes when it is a safe integer above zero, as the
+/// TypeScript's `pidFromSessionFileName` accepted it (`Number("0001")` is 1). Not yet
+/// narrowed to a process id: the file's own `pid` field may still replace it.
+fn number_from_session_file_name(name: &str) -> Option<f64> {
+    let digits = session_file_digits(name)?;
+    let value: f64 = digits.parse().ok()?;
+    (crate::js::is_safe_integer(value) && value > 0.0).then_some(value)
+}
+
 /// The pid a session file name encodes, or `None` when it is not one.
 #[must_use]
 pub fn pid_from_session_file_name(name: &str) -> Option<u32> {
-    let digits = session_file_digits(name)?;
-    // `Number("0001")` is 1, and a run of digits too long for a safe integer is refused
-    // below exactly as `Number.isSafeInteger` refused it.
-    let value: f64 = digits.parse().ok()?;
-    liveness::pid_from_number(value)
+    number_from_session_file_name(name).and_then(liveness::pid_from_number)
 }
 
 /// A cheap content identity for one session file: its length and a 32-bit FNV-1a hash of
@@ -131,13 +136,11 @@ fn read_number(record: &serde_json::Map<String, Value>, key: &str) -> Option<f64
 /// unusable, which the caller counts.
 #[must_use]
 pub fn parse_session_file(file_name: &str, raw: &str) -> Option<SessionFileEntry> {
-    let name_pid = pid_from_session_file_name(file_name)?;
+    let name_pid = number_from_session_file_name(file_name)?;
     let parsed = json::parse_lossy(raw).ok()?;
     let record = parsed.as_object()?;
-    let pid = match read_number(record, "pid") {
-        Some(value) => liveness::pid_from_number(value)?,
-        None => name_pid,
-    };
+    // The TypeScript's pid, then the narrowing to one a process can have.
+    let pid = liveness::pid_from_number(read_number(record, "pid").unwrap_or(name_pid))?;
     Some(SessionFileEntry {
         pid,
         identity: content_identity(raw),
@@ -294,6 +297,13 @@ mod tests {
             Some(2002)
         );
         assert_eq!(pid_from_session_file_name("99999999999.json"), None);
+        // A name past `u32::MAX` is still a session file name; the file's own pid decides
+        // (found by the differential check).
+        assert_eq!(
+            parse_session_file("99999999999.json", r#"{"pid":1001}"#).map(|entry| entry.pid),
+            Some(1001)
+        );
+        assert_eq!(parse_session_file("99999999999.json", "{}"), None);
     }
 
     #[test]
