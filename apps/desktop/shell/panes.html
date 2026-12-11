@@ -9,34 +9,35 @@
     <link rel="stylesheet" href="panes.css" />
   </head>
   <!--
-    N-WP24's panes page: one terminal, enough to accept the package by hand. The grid —
-    many terminals over N-WP23's split tree — is N-WP25's, and replaces this page.
+    The panes page (N-WP25): a grid of terminals over N-WP23's split tree. Its script is
+    TypeScript in packages/panes/web/, bundled into vendor/panes.js by
+    `node scripts/build-desktop.mjs --stage`, which also copies xterm.js and its WebGL addon
+    into vendor/. None of vendor/ is in the repository, and none of it is ever in the npm
+    package.
 
     It is the only page this application ships that may start a process, and it is shown
-    only in the webview labelled "panes" (capabilities/panes.json). xterm.js is copied into
-    vendor/ by `node scripts/build-desktop.mjs --stage`; it is not in the repository, and it
-    is never in the npm package.
+    only in the webview labelled "panes" (capabilities/panes.json).
   -->
   <body>
-    <main class="pane">
-      <form id="bar" class="pane__bar" autocomplete="off">
-        <input
-          id="folder"
-          class="pane__folder"
-          type="text"
-          spellcheck="false"
-          placeholder="folder (empty: home)"
-          aria-label="Folder to open the terminal in"
-        />
-        <button id="open" class="pane__button" type="submit">Open</button>
-        <button id="close" class="pane__button" type="button">Close</button>
-        <span id="status" class="pane__status" role="status">starting…</span>
-      </form>
-      <div id="term" class="pane__term"></div>
+    <form id="bar" class="bar" autocomplete="off">
+      <input
+        id="folder"
+        class="bar__folder"
+        type="text"
+        spellcheck="false"
+        placeholder="folder for new terminals (empty: home)"
+        aria-label="Folder new terminals open in"
+      />
+      <button id="new" class="bar__button" type="submit" title="Ctrl+Shift+T">New terminal</button>
+      <button id="even" class="bar__button" type="button" title="Ctrl+Shift+E">Even out</button>
+      <span id="status" class="bar__status" role="status">starting…</span>
+    </form>
+    <main id="grid" class="grid">
+      <p id="empty" class="grid__empty" hidden>No terminal is open. <kbd>Ctrl+Shift+T</kbd> opens one.</p>
     </main>
 
     <script src="vendor/xterm.js"></script>
-    <script src="vendor/addon-fit.js"></script>
-    <script src="panes.js" type="module"></script>
+    <script src="vendor/addon-webgl.js"></script>
+    <script src="vendor/panes.js"></script>
   </body>
 </html>

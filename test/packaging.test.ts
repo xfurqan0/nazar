@@ -140,13 +140,32 @@ test('xterm.js reaches the desktop shell and never the published package', () =>
   // tarball, and each is asserted: it is a dev dependency, which nobody installing the
   // package receives; the package's `files` list names nothing under `apps/`; and no
   // source that is bundled into `dist/` names it.
-  const xterm = ['@xterm/xterm', '@xterm/addon-fit'];
+  //
+  // N-WP25: the grid page draws with `@xterm/addon-webgl` and sizes its terminals itself
+  // (`packages/panes/src/grid.ts`), so `@xterm/addon-fit` went. The list is exact: an addon
+  // nobody loads is a file the staging step would still copy into the binary.
+  const xterm = ['@xterm/addon-webgl', '@xterm/xterm'];
+  assert.deepEqual(
+    Object.keys(manifest.devDependencies ?? {})
+      .filter((name) => name.startsWith('@xterm/'))
+      .sort(),
+    xterm,
+    'the xterm packages the desktop shell stages, and no other',
+  );
   for (const name of xterm) {
     assert.match(
       String(manifest.devDependencies?.[name]),
       /^\d+\.\d+\.\d+$/u,
       `${name} is a dev dependency pinned to one version`,
     );
+  }
+  for (const page of ['packages/panes/web', 'apps/desktop/shell']) {
+    for (const entry of readdirSync(path.join(root, ...page.split('/')), { recursive: true })) {
+      const name = String(entry).replaceAll('\\', '/');
+      if (name.startsWith('vendor/') || !/\.(?:ts|js|html)$/u.test(name)) continue;
+      const text = readFileSync(path.join(root, ...page.split('/'), name), 'utf8');
+      assert.ok(!/addon-fit|FitAddon/u.test(text), `${page}/${name} still uses the fit addon`);
+    }
   }
 
   const everyManifest: [string, Manifest][] = [

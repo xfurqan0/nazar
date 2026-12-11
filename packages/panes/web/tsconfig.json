@@ -1,0 +1,16 @@
+{
+  "//": "N-WP25: the grid page, the browser half of @nazar/panes. Separate from ../tsconfig.json because this code needs the DOM lib, which the tree and the grid model in ../src must never see. It is bundled by scripts/build-desktop.mjs into apps/desktop/shell/vendor/panes.js and never emitted by tsc. xterm.js is loaded by the page as a classic script, so only its types are imported here.",
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "module": "preserve",
+    "moduleResolution": "bundler",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "types": [],
+    "allowImportingTsExtensions": true,
+    "declaration": false,
+    "declarationMap": false,
+    "sourceMap": false
+  },
+  "include": ["./*.ts", "../src/**/*.ts"]
+}

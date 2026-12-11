@@ -1,0 +1,85 @@
+/**
+ * The shell's commands, as the grid page calls them (N-WP25).
+ *
+ * ```text
+ *   pane_open        { cwd, cols, rows, channel } → id   the channel carries the output
+ *   pane_write       { id, data: string }                keys, pastes, the terminal's answers
+ *   pane_write_bytes { id, data: number[] }              xterm's onBinary: mouse reports
+ *   pane_resize      { id, cols, rows }                  once per gesture, when it ends
+ *   pane_ack         { id, bytes }                       output handed to xterm and parsed
+ *   pane_close       { id }                              the shell and its whole tree end
+ * ```
+ *
+ * Granted only to the webview labelled `panes` (`apps/desktop/capabilities/panes.json`).
+ * `window.__TAURI__` is looked up on every call rather than kept, and every call is
+ * written to a short log the acceptance script reads (`scripts/panes-grid-acceptance.mjs`):
+ * how many times each terminal was resized per gesture is the package's acceptance, and
+ * the page counting its own calls is the cheapest honest way to know.
+ */
+
+/** A Tauri channel: the shell sends, the page receives in order. */
+export interface Channel<T> {
+  onmessage: (message: T) => void;
+}
+
+interface TauriCore {
+  invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T>;
+  Channel: new <T>() => Channel<T>;
+}
+
+interface TauriGlobal {
+  readonly core: TauriCore;
+}
+
+function tauri(): TauriCore {
+  const found = (globalThis as { __TAURI__?: TauriGlobal }).__TAURI__;
+  if (found === undefined) throw new Error('this page runs only inside the Nazar desktop shell');
+  return found.core;
+}
+
+/** Whether the shell's IPC is here at all: a copy of the page opened in a browser has none. */
+export function available(): boolean {
+  return (globalThis as { __TAURI__?: TauriGlobal }).__TAURI__ !== undefined;
+}
+
+/** One call, as the log keeps it: the command and the numbers in it, never the data. */
+export interface LoggedCall {
+  readonly at: number;
+  readonly cmd: string;
+  readonly id?: number;
+  readonly cols?: number;
+  readonly rows?: number;
+  readonly bytes?: number;
+}
+
+const LOG_LIMIT = 4000;
+const log: LoggedCall[] = [];
+let logged = 0;
+
+/** The calls made so far, from the `from`-th one on, and how many there have been. */
+export function calls(from = 0): { readonly total: number; readonly calls: LoggedCall[] } {
+  const first = logged - log.length;
+  return { total: logged, calls: log.slice(Math.max(0, from - first)) };
+}
+
+function record(cmd: string, args: Record<string, unknown>): void {
+  const entry: { -readonly [K in keyof LoggedCall]: LoggedCall[K] } = { at: performance.now(), cmd };
+  if (typeof args['id'] === 'number') entry.id = args['id'];
+  if (typeof args['cols'] === 'number') entry.cols = args['cols'];
+  if (typeof args['rows'] === 'number') entry.rows = args['rows'];
+  if (typeof args['bytes'] === 'number') entry.bytes = args['bytes'];
+  log.push(entry);
+  logged += 1;
+  if (log.length > LOG_LIMIT) log.splice(0, log.length - LOG_LIMIT);
+}
+
+/** Call a command. Acks are not logged: there are thousands of them under a flood. */
+export function invoke<T>(cmd: string, args: Record<string, unknown>): Promise<T> {
+  if (cmd !== 'pane_ack') record(cmd, args);
+  return tauri().invoke<T>(cmd, args);
+}
+
+export function channel<T>(): Channel<T> {
+  const { Channel: Make } = tauri();
+  return new Make<T>();
+}
