@@ -344,7 +344,7 @@ export function pidLabel(pid: number | undefined): string {
  * Collapsed trees (WP4c)
  * ------------------------------------------------------------------ */
 
-/** The only field `summarize` reads. `Agent` from `@nazar/core` satisfies it. */
+/** The only field `summarize` reads. `Agent` from `wire.ts` satisfies it. */
 export interface StateLike {
   readonly state: 'running' | 'done' | 'unknown';
 }

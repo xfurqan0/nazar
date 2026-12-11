@@ -18,7 +18,7 @@
  * Nothing here is read from disk. `~/.nazar` is never written by Nazar and is
  * not even touched to take these screenshots.
  */
-import type { Quota, QuotaProvider, QuotaWindow } from '@nazar/core';
+import type { Quota, QuotaProvider, QuotaWindow } from './wire.js';
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;

@@ -19,7 +19,7 @@
  * the snapshot's own timestamp, so a screenshot is identical from one run to
  * the next. `?bench=1` drives a scripted pan and zoom and reports frame times.
  */
-import type { Agent, History, SessionView, StateSnapshot } from '@nazar/core';
+import type { Agent, History, SessionView, StateSnapshot } from '../src/wire.ts';
 
 import type { ColourOverrides } from '../src/colours.ts';
 import { readColours, writeColours } from '../src/colours.ts';

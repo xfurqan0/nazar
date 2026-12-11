@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import type { History, HistorySummary } from '@nazar/core';
+import type { History, HistorySummary } from '../src/wire.ts';
 
 import { makeDemoHistory, DEMO_HISTORY_EPOCH, DEMO_HISTORY_IDS } from '../src/demo-history.ts';
 import '../test/install-strings.ts';

@@ -12,7 +12,7 @@
  * So history speaks in **absolute times and finished durations**, which is what
  * the formatters below produce.
  */
-import type { History, HistorySummary, SessionView, StateSnapshot } from '@nazar/core';
+import type { History, HistorySummary, SessionView, StateSnapshot } from './wire.js';
 
 import { unknownWord } from './format.js';
 

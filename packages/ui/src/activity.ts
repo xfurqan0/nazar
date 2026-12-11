@@ -51,7 +51,7 @@ export type Activity = (typeof ACTIVITIES)[number];
  */
 export const RECENT_WRITE_MS = 30_000;
 
-/** Claude Code's session status, plus Nazar's `unknown`. Mirrors `@nazar/core`. */
+/** Claude Code's session status, plus Nazar's `unknown`. Mirrors `SessionStatus` in `wire.ts`. */
 export type ActivitySessionStatus = 'busy' | 'idle' | 'waiting' | 'unknown';
 
 /** A session, reduced to the fields the answer depends on. */

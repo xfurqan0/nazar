@@ -17,7 +17,7 @@
  * browser window, which is what used to push nodes and connectors outside the
  * frame.
  */
-import type { Agent, AgentNode, SessionView } from '@nazar/core';
+import type { Agent, AgentNode, SessionView } from '../src/wire.ts';
 
 import type { Activity } from '../src/activity.ts';
 import {

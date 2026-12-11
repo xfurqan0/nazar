@@ -57,7 +57,7 @@ export const FINISHED_WINDOW_MS = 10 * 60 * 1000;
 /**
  * The catalogue for the four `waitingFor` values Claude Code writes.
  *
- * Pinned in `@nazar/core` as `KNOWN_WAITING_FOR` and translated here, because a
+ * Pinned in docs/PROJECT.md section 1 and translated here, because a
  * session card drawing the raw `permission prompt` in a Korean interface is the
  * one English string left on the page. **Anything else is drawn as it arrived**
  * — a fifth value from a later Claude Code is shown rather than hidden behind

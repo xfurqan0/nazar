@@ -17,7 +17,7 @@ import type {
   HistoryListPage,
   HistorySummary,
   SessionTokens,
-} from '@nazar/core';
+} from './wire.js';
 
 import { forestOf } from './demo.js';
 

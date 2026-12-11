@@ -25,7 +25,7 @@ import test from 'node:test';
 
 import '../install-strings.ts';
 import { FakeElement, root } from './double.ts';
-import type { History, HistoryListPage, HistorySummary } from '@nazar/core';
+import type { History, HistoryListPage, HistorySummary } from '../../src/wire.ts';
 import { HistoryPanel } from '../../web/history.ts';
 import type { HistoryTransport } from '../../web/history.ts';
 
