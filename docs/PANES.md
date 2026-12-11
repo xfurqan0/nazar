@@ -158,6 +158,30 @@ loads, so portable-pty's bare `conpty.dll` is never taken from the current folde
 And the application's own pages cannot be framed (`frame-ancestors 'none'`): a page framed
 inside the panes webview would be granted the terminal commands.
 
+**Settled by N-WP25 (2026-12-11, PROJECT.md §8):** the grid page is TypeScript in
+`packages/panes/web/`, bundled into the shell's assets by the staging step, and everything it
+decides is in `packages/panes/src/grid.ts`, pure and tested without a browser. **Columns and
+rows come from one cell measured on both renderers**, the larger on each axis, so moving a
+terminal between WebGL and the DOM never resizes its pseudo-terminal. **A resize reaches the
+pseudo-terminal once, when the gesture ends** — a drag let go, or a window resize after 120 ms
+of stillness — and only for a terminal whose columns or rows changed; meanwhile each terminal
+is drawn at its last size, shrunk to fit its pane and never enlarged. **Zoom reflows**: the
+zoomed terminal gets the whole grid's columns and rows, one resize in and one out; the others
+are hidden, keep running, and are never resized while hidden. Escape restores only when the
+keyboard is not in a terminal, where Escape belongs to the program. A press on a title bar
+becomes a drag after 5 px, and dropping it on another pane swaps the two; a corner grip is
+every interior crossing of two borders. **WebGL contexts are given back by hand**:
+`@xterm/addon-webgl` 0.19.0 does not release its context on dispose, and WebView2 counts an
+unreleased one against its sixteen until it is collected, so the page calls `loseContext` on
+every context it stops using and counts them; a pane whose context the browser took stays on
+the DOM. **Output is acknowledged**: a terminal's reader stops reading while 64 KiB of its
+output has not been parsed by xterm.js (`pane_ack`), so a program writing faster than the page
+draws is slowed as a real terminal slows it. Mouse reports go as bytes (`pane_write_bytes`).
+Until N-WP26's views, a debug build's `--panes-alone` puts the grid over the whole window with
+the canvas hidden. **Not settled:** the two floor numbers are still unmeasured with Claude Code
+and Codex (answer 2 asked for it before this package landed; it moves to the maintainer's
+checklist), and keyboard focus between the two webviews stays with N-WP26.
+
 ### Building blocks (surveyed 2026-10-27)
 
 - **Pseudo-terminal: [`portable-pty`](https://github.com/wezterm/wezterm/tree/main/pty)**
