@@ -7,12 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Terminals in the desktop app's window, on Windows, behind a switch that is
+  off on install.** *Settings · terminals in this window* puts real terminals
+  beside the canvas (`docs/PANES.md`): a grid of them that lays itself out,
+  with every terminal draggable onto another's place and resizable from its
+  edges and corners. A terminal opened while a project tab is active starts in
+  that project's folder; on All or a manual tab, in your home folder; and when a
+  tab's folder cannot be found it opens at home and says so. The window has
+  three views — the canvas alone, the two side by side, the terminals alone —
+  switched from the canvas's top bar or the grid's own bar, and the hidden one
+  keeps running. With the switch off nothing of this exists: no second webview,
+  no page, no process. It cannot be turned off while a terminal is open; the
+  canvas says to close them first.
+- **Two more switches, also off on install, start an agent in every new
+  terminal**: *start claude* and *start codex*, of which only one can be on.
+  With either on, Nazar starts agents and not only shells; the agent is the
+  shell's first command, so the shell stays when it exits. A terminal is only
+  ever opened by you — the grid opens none by itself, not at login and not when
+  the switch is turned on — and terminals already open are not changed.
+  Linux and macOS do not have the terminals yet and are not shown the switches.
+
 ### Changed
 
 - **On Windows, the desktop app's canvas is now a webview inside the window
-  rather than the window's own.** It is groundwork for terminals beside the
-  canvas (`docs/PANES.md`), which a release build cannot turn on yet, and it
-  changes the window everyone gets: Tauri's `unstable` feature, which allows
+  rather than the window's own.** It is what lets the terminals above share the
+  window with the canvas, and it changes the window everyone gets, the
+  terminals' switch on or off: Tauri's `unstable` feature, which allows
   more than one webview in a window, builds every webview as a child. A child
   webview does not follow the window, is not handed the keyboard when the
   window is focused, and is not told when the window moves; the shell now does

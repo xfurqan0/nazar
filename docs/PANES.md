@@ -130,9 +130,12 @@ management, the tray and the single-instance guard the shell already has, for no
 jump, it is built and accepted on Windows first. Every block below is cross-platform, so
 Linux — the maintainer's laptop — is a CI job and a renderer check, not a port.
 
-**Still open:** the module's name; the two floor numbers, measured; keyboard focus moving
-between the canvas's webview and the grid's, which N-WP22 could not measure without a person
-at the machine and N-WP26 accepts by hand.
+**Still open:** the module's name; the two floor numbers, measured with Claude Code and
+Codex; keyboard focus moving between the canvas's webview and the grid's, which N-WP26
+implemented and which still waits for a person at the machine to accept (PROJECT.md §8,
+N-WP26's hand checklist); and whether a grid hidden for a long time — behind the canvas, or
+with the window in the tray — keeps up with its terminals' output once Chromium's intensive
+timer throttling starts, which N-WP26 measured for seconds and not for minutes.
 
 **Settled by N-WP22 (2026-10-29, PROJECT.md §8):** the two pages share the window as **two
 child webviews** (Tauri's `unstable` multiwebview), not as a local page that frames the canvas
@@ -181,6 +184,39 @@ Until N-WP26's views, a debug build's `--panes-alone` puts the grid over the who
 the canvas hidden. **Not settled:** the two floor numbers are still unmeasured with Claude Code
 and Codex (answer 2 asked for it before this package landed; it moves to the maintainer's
 checklist), and keyboard focus between the two webviews stays with N-WP26.
+
+**Settled by N-WP26 (2026-12-11, PROJECT.md §8):** the terminals are reachable in a release
+build on Windows, **behind a switch in the canvas's settings that is off on install**, and
+with it off nothing of the module exists — no webview, no page — and the canvas fills the
+window as before. Turning it on creates the grid's webview there and then; turning it off
+while a terminal is open is **refused**, with a hint saying why, because a settings switch
+does not end somebody's work. The settings are `desktop.json`'s `panes` object —
+`enabled`, `agent` (`none`, `claude` or `codex`: the two switches are one value, so one on is
+the other off) and `view` — read field by field, a value nobody knows reading as that
+field's default. **Three views**, from the canvas's top bar and from the grid's own bar: the
+canvas alone, the two side by side, the grid alone. A webview a view does not show is hidden
+and **left where it was**, so the canvas alone resizes no pseudo-terminal (measured: zero) and
+the hidden grid's terminals keep running. **The tab and its folder:** the canvas tells the
+shell its tabs and the active one whenever they change (`set_tabs`), each project tab's root
+in the redacted form it already has; the shell turns that back into a folder when a terminal
+is opened — `~` is home, a cut or masked root or a missing folder opens at home and says it
+fell back — and the panes page names a tab and never sends or receives a project's folder.
+**Tabs in the grid** follow answer 4: one grid per tab plus All's; on All another tab's
+terminal is *foreign*, laid out with the rest and drawn shrunk to its slot, never resized; a
+tab switch resizes nothing (measured: zero), because every tab's grid is kept at the current
+box whether it is shown or not; and a tab closed in the canvas leaves its terminals alive on
+All, titled with its last name. **The agent switches** start the agent as the shell's first
+command — `-NoExit -Command & 'claude'` in PowerShell, `/K` in `cmd` with the current folder
+kept out of the command search — so the shell stays when the agent exits, and only a
+terminal the person opens is affected: the grid opens none by itself any more, since with
+the module on its page is created at every start, the hidden one at login included.
+**Keyboard focus:** each webview's WebView2 controller reports when it takes the keyboard,
+the shell remembers the last one, and `Focused(true)` gives it back — or, in a view that
+shows only one, gives it to that one; a view switch moves it only while the window has the
+keyboard, so it never takes the foreground from another application. **Release
+hardening:** the acceptance hook that reads terminal text exists only when the shell says it
+is a debug build, `pane_open` refuses a folder named by the page in a release build, and
+`--panes` and `--panes-alone` are debug-only overrides that write nothing.
 
 ### Building blocks (surveyed 2026-10-27)
 

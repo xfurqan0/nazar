@@ -21,6 +21,7 @@ to find out by installing.
 | **No server left behind** | yes, a job object | yes, the child watches its parent | yes, `PR_SET_PDEATHSIG` and the same watch |
 | **Start at login** | yes, *start with Windows* | yes, *start with macOS* (a LaunchAgent) | yes, *start at login* (a `.desktop` entry in `~/.config/autostart`) |
 | **Jump to the terminal** | yes, including the right tab in Windows Terminal | **not yet** | **no on Wayland** — the compositor forbids it; **not yet** on X11 |
+| **Terminals in the window** ([PANES.md](PANES.md)) | yes, behind a switch in the settings that is **off on install**, with two more for starting `claude` or `codex` in every new terminal, also off | **not yet** — the switches are not shown | **not yet** — the switches are not shown (N-WP29) |
 | **Signed** | no | ad-hoc only, **not** notarised | not applicable |
 | **Built on** | every push | on a tag or by hand | compiled, linked and tested on every push, on both architectures; the `.AppImage` and `.deb` on a tag or by hand |
 | **Usage limits outside the canvas** | nazar-tray's tray icon | nazar-tray's menu-bar icon | nazar-tray's tray icon where the desktop draws one; on a stock GNOME, the [nazar-gnome](https://github.com/xfurqan0/nazar-gnome) Shell extension instead |
