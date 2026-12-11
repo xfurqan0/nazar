@@ -15,8 +15,13 @@
 # * `apps/desktop` is the Tauri crate. It plays the role of `src-tauri`: `tauri.conf.json`,
 #   `build.rs`, `capabilities/` and `icons/` live inside it. It is Windows-first, and the
 #   platform-specific halves of the jump ladder are behind `#[cfg(windows)]`.
+# * `crates/nazar-core` has no Tauri dependency either. It is the port of the Node data
+#   engine (`packages/core` and the wire half of `packages/server`): the session model,
+#   the JSON the canvas receives, and the read-only readers behind it. It is being built
+#   beside the TypeScript, which stays the oracle until the shell calls this crate
+#   in-process (`crates/nazar-core/PORTING.md`).
 [workspace]
-members = ["apps/desktop", "crates/nazar-shell"]
+members = ["apps/desktop", "crates/nazar-core", "crates/nazar-shell"]
 resolver = "2"
 
 # `authors` is not decoration here: `tauri-bundler` writes it into the `.deb` control

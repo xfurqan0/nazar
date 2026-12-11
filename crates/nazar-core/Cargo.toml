@@ -1,0 +1,50 @@
+[package]
+name = "nazar-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Nazar's data engine: the session model, the JSON the canvas receives, and the read-only readers behind it. No Tauri."
+
+[lints.rust]
+missing_docs = "warn"
+
+[features]
+default = []
+# `Deserialize` on the model types, for the differential oracle and for tests that build a
+# snapshot from JSON. Off in the shipped build on purpose: a reader must build its values
+# from a closed field list (`PORTING.md`), never by deserialising a source file into a
+# model type, and a derive that is not compiled in cannot be reached for by mistake.
+deserialize = []
+
+# Every one of these is already in the workspace's dependency graph (Cargo.lock), so
+# `cargo deny` and `scripts/check-licenses.mjs` have nothing new to say about them.
+[dependencies]
+# The secret patterns and the harness wrappers. Linear time, no backtracking: an input
+# cannot make a pattern slow, which a JavaScript engine does not promise.
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+# `raw_value` is how a number reaches the wire spelled the way `JSON.stringify` spells it
+# (`wire::js_number`): `1e+21`, never `1e21`; `5`, never `5.0`. `float_roundtrip` makes a
+# number read from a file the nearest `f64`, as `JSON.parse` does: without it serde_json's
+# faster parse lands one unit in the last place off on some inputs, and a cost of
+# `1722555590490.8105` reached the canvas as `…8103` (found by the differential check).
+serde_json = { version = "1", features = ["raw_value", "float_roundtrip"] }
+
+# `kill(pid, 0)`, the unix half of the liveness probe. Already linked into every unix
+# build of the desktop shell.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# `OpenProcess` plus `GetExitCodeProcess` (liveness) and `GetFileInformationByHandle` (a
+# transcript's identity). The `-sys` flavour, which is declarations only.
+[target.'cfg(windows)'.dependencies.windows-sys]
+version = "0.61"
+features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading"]
+
+[[example]]
+name = "oracle"
+required-features = ["deserialize"]

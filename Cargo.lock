@@ -2140,6 +2140,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "nazar-core"
+version = "0.2.0"
+dependencies = [
+ "libc",
+ "regex",
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "nazar-desktop"
 version = "0.2.0"
 dependencies = [

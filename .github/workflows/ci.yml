@@ -120,6 +120,12 @@ jobs:
       - name: Test the pure crate
         run: cargo test -p nazar-shell
 
+      # The Rust data engine (`crates/nazar-core`) is Tauri-free for the same reason, and
+      # its liveness probe and transcript identity are the two places where Windows, Linux
+      # and macOS take different code paths, so it runs here on all four.
+      - name: Test the data engine
+        run: cargo test -p nazar-core
+
   # The gate for the shell itself. Everything that decides whether a change is correct
   # lives here, and none of it needs the bundler: risk R1 in nazar-tray's plan, which
   # applies unchanged — the Tauri bundler is the fragile part of a Windows pipeline
