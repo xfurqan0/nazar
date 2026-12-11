@@ -338,29 +338,33 @@ pub fn change(
         }
     }
 
-    crate::with_config(app, |config| config.set_panes(next))
-        .ok_or_else(|| "the settings are locked".to_owned())??;
-
-    if let Ok(mut slot) = switches.runtime.lock() {
-        *slot = runtime;
-    }
-    let applied = if runtime.enabled != before.enabled {
-        if runtime.enabled {
-            crate::webviews::open_panes(app, runtime.view)
-        } else {
-            crate::webviews::close_panes(app)
-        }
-    } else if runtime.enabled && runtime.view != before.view {
-        crate::webviews::show_view(app, runtime.view)
-    } else {
-        Ok(())
+    let previous = settings(app);
+    let mut save = |settings: PanesSettings| {
+        crate::with_config(app, |config| config.set_panes(settings))
+            .ok_or_else(|| "the settings are locked".to_owned())?
     };
-    if let Err(error) = applied {
+    save_then_apply(&previous, next, &mut save, || {
         if let Ok(mut slot) = switches.runtime.lock() {
+            *slot = runtime;
+        }
+        let applied = if runtime.enabled != before.enabled {
+            if runtime.enabled {
+                crate::webviews::open_panes(app, runtime.view)
+            } else {
+                crate::webviews::close_panes(app)
+            }
+        } else if runtime.enabled && runtime.view != before.view {
+            crate::webviews::show_view(app, runtime.view)
+        } else {
+            Ok(())
+        };
+        if applied.is_err()
+            && let Ok(mut slot) = switches.runtime.lock()
+        {
             *slot = before;
         }
-        return Err(error.to_string());
-    }
+        applied
+    })?;
     if !runtime.enabled && before.enabled {
         // A terminal that started opening between the count and the close has no page
         // left to show it; it goes with the page, as a reload's terminals do.
@@ -370,6 +374,30 @@ pub fn change(
     }
     notify(app);
     Ok(state(app, refused))
+}
+
+/// Write the settings, apply them to the window, and when the window refuses, **put the file
+/// back** — so `desktop.json`, the shell's memory and what is on screen never disagree
+/// (N-WP26s). Before, the file was written first and only memory was rolled back, so a
+/// failed webview change left a file that the next start would have obeyed. `apply` puts
+/// the memory back itself; this keeps the file. A save that fails stops it before anything
+/// is applied.
+fn save_then_apply<E: std::fmt::Display>(
+    previous: &PanesSettings,
+    next: PanesSettings,
+    save: &mut dyn FnMut(PanesSettings) -> Result<bool, String>,
+    apply: impl FnOnce() -> Result<(), E>,
+) -> Result<(), String> {
+    save(next)?;
+    if let Err(error) = apply() {
+        if let Err(again) = save(previous.clone()) {
+            return Err(format!(
+                "{error}; and the settings file could not be put back: {again}"
+            ));
+        }
+        return Err(error.to_string());
+    }
+    Ok(())
 }
 
 /// N-WP27: make the grid visible for *show this pane*. From the canvas-only view the window
@@ -690,6 +718,76 @@ mod tests {
             }
             assert_eq!(granted_by, [Some("canvas.json".to_owned())], "{command}");
         }
+    }
+
+    /// N-WP26s: the file and the window agree. A window change that fails puts the file
+    /// back, and a save that fails changes nothing on screen.
+    #[test]
+    fn a_change_the_window_refuses_leaves_the_file_as_it_was() {
+        let previous = PanesSettings::default();
+        let next = PanesSettings {
+            enabled: true,
+            ..PanesSettings::default()
+        };
+
+        // The file, as a record of every write.
+        let mut file: Vec<PanesSettings> = Vec::new();
+        let mut save = |settings: PanesSettings| -> Result<bool, String> {
+            file.push(settings);
+            Ok(true)
+        };
+        let outcome = save_then_apply(&previous, next.clone(), &mut save, || {
+            Err::<(), _>("the webview could not be created")
+        });
+        assert_eq!(outcome, Err("the webview could not be created".to_owned()));
+        assert_eq!(file, [next.clone(), previous.clone()]);
+        assert_eq!(
+            file.last(),
+            Some(&previous),
+            "the file ends as it was before"
+        );
+
+        let mut file: Vec<PanesSettings> = Vec::new();
+        let mut save = |settings: PanesSettings| -> Result<bool, String> {
+            file.push(settings);
+            Ok(true)
+        };
+        assert_eq!(
+            save_then_apply(&previous, next.clone(), &mut save, || Ok::<(), String>(())),
+            Ok(())
+        );
+        assert_eq!(
+            file,
+            std::slice::from_ref(&next),
+            "a change that applies is written once"
+        );
+
+        let mut applied = false;
+        let mut refuse = |_: PanesSettings| -> Result<bool, String> { Err("disk full".into()) };
+        assert!(
+            save_then_apply(&previous, next.clone(), &mut refuse, || {
+                applied = true;
+                Ok::<(), String>(())
+            })
+            .is_err()
+        );
+        assert!(!applied, "nothing is applied that was not written");
+
+        // Both failing says both.
+        let mut writes = 0;
+        let mut first_only = |_: PanesSettings| -> Result<bool, String> {
+            writes += 1;
+            if writes == 1 {
+                Ok(true)
+            } else {
+                Err("disk full".into())
+            }
+        };
+        let both = save_then_apply(&previous, next, &mut first_only, || {
+            Err::<(), _>("no webview")
+        })
+        .expect_err("fails");
+        assert!(both.contains("no webview") && both.contains("could not be put back"));
     }
 
     #[test]
