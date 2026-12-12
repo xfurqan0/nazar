@@ -13,7 +13,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import './install-strings.ts';
-import type { EmptyDiagnosis, EmptyReason } from '@nazar/core';
+import type { EmptyDiagnosis, EmptyReason } from '../src/wire.ts';
 
 import { emptyStateLines } from '../src/empty.ts';
 

@@ -16,7 +16,7 @@ import assert from 'node:assert/strict';
 import '../test/install-strings.ts';
 import test from 'node:test';
 
-import type { Agent, AgentNode, SessionView } from '@nazar/core';
+import type { Agent, AgentNode, SessionView } from '../src/wire.ts';
 
 import { makeDemoState } from '../src/demo.ts';
 import { finishedAgentIds, hiddenLabel, hideAgents } from '../src/hidden.ts';

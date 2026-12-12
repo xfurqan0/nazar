@@ -31,7 +31,7 @@
  *   to anything. Every selection carries a sequence number; a stale one is
  *   dropped rather than drawn, and closing invalidates whatever is in flight.
  */
-import type { History, HistoryListPage, HistorySummary } from '@nazar/core';
+import type { History, HistoryListPage, HistorySummary } from '../src/wire.ts';
 
 import { formatCount, formatDuration, orUnknown, unknownWord } from '../src/format.ts';
 import { t, tCount } from '../src/strings.ts';

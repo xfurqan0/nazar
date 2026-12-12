@@ -25,7 +25,7 @@ import type {
   SessionTokens,
   SessionView,
   StateSnapshot,
-} from '@nazar/core';
+} from './wire.js';
 
 import { isWaiting } from './activity.js';
 import type { DemoQuotaSource } from './demo-quota.js';

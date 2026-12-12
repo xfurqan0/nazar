@@ -213,11 +213,11 @@ export function ancestorPaths(value: string): string[] {
  * never-extracted list — so a past session is known by its project slug alone,
  * and the only way to say "these belong to my project" is to slug the project
  * root the same way and compare. The rule is Claude Code's own, recovered in
- * `@nazar/core`'s `project-slug.ts`: every non-alphanumeric character becomes a
- * dash. It is restated here rather than imported because that package's entry
- * point reaches `node:fs`, which has no business in a browser bundle; the
- * truncation-and-hash half is left out because it only applies past 200
- * characters, which {@link MAX_ROOT_LENGTH} does not allow a root to reach.
+ * the data engine's `project_slug.rs`: every non-alphanumeric character becomes
+ * a dash. It is restated here because the canvas receives slugs, not the rule
+ * that made them; the truncation-and-hash half is left out because it only
+ * applies past 200 characters, which {@link MAX_ROOT_LENGTH} does not allow a
+ * root to reach.
  *
  * The home directory keeps the `~/` head the scanner already gave it.
  */

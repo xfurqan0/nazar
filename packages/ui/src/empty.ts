@@ -21,7 +21,7 @@
  * and context will be missing once something does appear. Presenting either as
  * the reason would be the same class of untruth this package exists to remove.
  */
-import type { EmptyDiagnosis } from '@nazar/core';
+import type { EmptyDiagnosis } from './wire.js';
 
 import { t } from './strings.js';
 

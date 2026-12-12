@@ -21,7 +21,7 @@
  * 3. **It is pure.** No DOM, no storage, no clock. What is hidden comes in as a
  *    set of ids; what comes out is a session and a count.
  */
-import type { Agent, AgentNode, SessionView } from '@nazar/core';
+import type { Agent, AgentNode, SessionView } from './wire.js';
 import { tCount } from './strings.js';
 
 /** Every finished subagent in a session, by id. What *Clear finished* takes. */

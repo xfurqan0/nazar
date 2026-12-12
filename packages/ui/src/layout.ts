@@ -58,7 +58,7 @@ export function boundsOf(points: readonly Point[]): Box {
  * Subagent tree
  * ------------------------------------------------------------------ */
 
-/** The shape `layerTree` needs. `AgentNode` from `@nazar/core` satisfies it. */
+/** The shape `layerTree` needs. `AgentNode` from `wire.ts` satisfies it. */
 export interface TreeInput {
   readonly id: string;
   readonly children: readonly TreeInput[];

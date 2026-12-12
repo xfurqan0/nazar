@@ -70,9 +70,8 @@ async function buildStyles() {
 /**
  * The version the About panel shows.
  *
- * Read from the root manifest and injected as a constant rather than imported
- * from `@nazar/core`: that package's entry point pulls in the watchers, and
- * the watchers import `node:fs`, which has no business in a browser bundle.
+ * Read from the root manifest and injected as a constant: the browser bundle
+ * has no `node:fs` to read it with, and no business having one.
  */
 async function packageVersion() {
   const raw = await readFile(path.join(here, '..', '..', 'package.json'), 'utf8');
