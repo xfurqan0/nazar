@@ -7,7 +7,7 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "The Nazar desktop shell: a window and a tray icon around the local canvas, and a jump from a session card to the terminal running it."
+description = "The Nazar desktop application: the canvas, the data engine behind it, a tray icon, and a jump from a session card to the terminal running it."
 
 [lints.rust]
 missing_docs = "warn"
@@ -16,6 +16,7 @@ missing_docs = "warn"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+nazar-core = { path = "../../crates/nazar-core", features = ["watch"] }
 nazar-shell = { path = "../../crates/nazar-shell" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
@@ -50,14 +51,6 @@ tauri-plugin-single-instance = "2"
 # `Win32_System_Ole` as well, so all three are named or the type is not there. They add no
 # crate to the dependency graph: the `windows` crate is one crate with feature-gated
 # modules, which is why `cargo deny` has nothing new to say about them.
-# The unix half of "the child does not outlive the shell": `prctl(PR_SET_PDEATHSIG)` on
-# Linux, `killpg` on both. No new crate — `libc` is already in this binary's dependency
-# graph on every unix, by way of `tauri` → `tray-icon` → `libappindicator` → `gtk` → `atk`,
-# and naming it here only makes a transitive dependency a direct one. The same argument the
-# `windows` features below rest on, and `cargo deny` has nothing new to say about either.
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
-
 # N-WP24: the panes module's pseudo-terminals. WezTerm's, MIT, ConPTY on Windows; N-WP22
 # measured it streaming a shell to a page at the speed ConPTY gives (`docs/PROJECT.md` §8).
 # Windows-only for now, like the terminals themselves: N-WP29 brings both to Linux, and

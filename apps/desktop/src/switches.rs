@@ -300,8 +300,8 @@ fn state(app: &AppHandle, refused: Option<&'static str>) -> PanesState {
 /// The second lock, as `panes.rs` has one: these commands answer the canvas's webview and
 /// no other, whatever a capability file says. N-WP27's two (`links.rs`) use it too.
 ///
-/// N-WP26s: and only the page on the canvas server's exact origin in it
-/// (`webviews::from_canvas_page`), since the capability matches any loopback port.
+/// N-WP26s: and only the canvas page in it (`webviews::from_canvas_page`), since the panes
+/// page shares the application's origin.
 pub(crate) fn from_canvas(webview: &Webview) -> Result<(), String> {
     crate::webviews::from_canvas_page(webview)
 }

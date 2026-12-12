@@ -3,22 +3,24 @@
 //! ```text
 //!   Windows: window "main"           module off (the default)    module on: one of three views
 //!     ├─ webview "canvas"            the whole window            canvas · left half · hidden
-//!     │    boot page → http://127.0.0.1:<port>/
+//!     │    shell/canvas/index.html
 //!     └─ webview "panes"             not created at all          hidden · right half · whole
 //!          shell/panes.html
 //!
 //!   Linux, macOS: one webview window "canvas", exactly as before N-WP24
 //! ```
 //!
-//! **Why two webviews and not one page framing the other.** N-WP22 measured both. A local
-//! page framing the canvas is refused by the server's own `frame-ancestors 'none'`, gets
-//! its `localStorage` partitioned away from the arrangement N-WP9 kept, and loses Tauri's
-//! IPC everywhere but Windows. Two child webviews keep the canvas exactly the page it was.
+//! **Why two webviews and not one page framing the other.** N-WP22 measured both. A framed
+//! page loses Tauri's IPC everywhere but Windows, and a webview per page is what lets each
+//! be granted its own commands. Since the data engine moved into this process both pages
+//! are the application's own (`canvas/index.html` and `panes.html`), on one origin.
 //!
 //! **Why the labels matter more than the layout.** Commands are granted by webview label
-//! (`capabilities/*.json`): `canvas` gets the boot page's two and the canvas's own,
-//! `panes` gets the terminal commands, and nothing is granted by window — N-WP22 measured a
-//! window-scoped grant reaching every webview in the window.
+//! (`capabilities/*.json`): `canvas` gets the canvas's commands, `panes` gets the terminal
+//! commands, and nothing is granted by window — N-WP22 measured a window-scoped grant
+//! reaching every webview in the window. Since the two pages share an origin, each webview
+//! may also show its own page and no other (`nazar_shell::panes::canvas_may_navigate`,
+//! `panes_may_navigate`), and every command checks the page that called it.
 //!
 //! **The module's switch and the three views (N-WP26).** The panes webview exists exactly
 //! while the module is on (`switches.rs`): it is created when the switch goes on, without a
@@ -63,18 +65,15 @@
 //! its size, minimum size, title and visibility stay where they always were; this module
 //! builds it from that entry.
 
-use std::sync::atomic::{AtomicU32, Ordering};
-
-use nazar_shell::panes::{UrlParts, canvas_may_navigate, is_canvas_origin};
-use tauri::{AppHandle, Manager, Url, Webview};
+use nazar_shell::panes::{UrlParts, canvas_may_navigate};
+use tauri::{Url, Webview};
 
 pub use platform::{build, canvas, close_panes, focus_panes, main_window, open_panes, show_view};
 
 /// The label of the window in `tauri.conf.json`, and of the window on Windows.
 pub const MAIN_WINDOW: &str = "main";
 
-/// The canvas's webview: the boot page, then the canvas. `capabilities/default.json` and
-/// `capabilities/canvas.json` name it.
+/// The canvas's webview. `capabilities/canvas.json` names it, and nothing else does.
 pub const CANVAS: &str = "canvas";
 
 /// The terminals' webview. `capabilities/panes.json` names it, and nothing else does.
@@ -92,43 +91,11 @@ fn main_config(app: &tauri::App) -> tauri::Result<tauri::utils::config::WindowCo
 }
 
 /* ------------------------------------------------------------------ *
- * The canvas's origin, exactly (N-WP26s)
+ * The canvas's page, exactly (N-WP26s)
  * ------------------------------------------------------------------ */
 
-/// The port of the canvas server this shell started or adopted, or none — before the first
-/// one is up, and while one is being restarted.
-///
-/// **Why the shell keeps it.** `capabilities/canvas.json` grants the canvas's commands to
-/// `http://127.0.0.1:*`: the port is only known at run time, and Tauri 2.11 can add a
-/// capability at run time but never take one away, while the port can change at run time —
-/// a restart for recording mode or the ssh aliases takes another one when the stored port
-/// is taken. So the pattern stays wide, and the exact origin is enforced here twice: the
-/// canvas's webview navigates nowhere else (`canvas_may_navigate`), and every canvas command
-/// checks the calling page's address against it (`switches::from_canvas`).
-#[derive(Default)]
-pub struct CanvasOrigin(AtomicU32);
-
-/// The server is up on `port`, or — `None` — it is gone or being restarted. Called before
-/// the canvas's webview is sent there.
-pub fn set_canvas_port(app: &AppHandle, port: Option<u16>) {
-    if let Some(origin) = app.try_state::<CanvasOrigin>() {
-        origin.0.store(port.map_or(0, u32::from), Ordering::SeqCst);
-    }
-}
-
-/// The canvas server's port now, if there is one.
-#[must_use]
-pub fn canvas_port(app: &AppHandle) -> Option<u16> {
-    let port = app.try_state::<CanvasOrigin>()?.0.load(Ordering::SeqCst);
-    u16::try_from(port).ok().filter(|port| *port != 0)
-}
-
-/// The address the canvas is shown from: built from the port, never taken from what the
-/// server printed, so the rule and the navigation cannot disagree about the host.
-#[must_use]
-pub fn canvas_url(port: u16) -> String {
-    format!("http://{}:{port}/", nazar_shell::panes::CANVAS_HOST)
-}
+/// The canvas page, as the webview is first given it.
+pub const CANVAS_PAGE: &str = "canvas/index.html";
 
 /// A URL's parts, as the navigation rules read them.
 fn parts(url: &Url) -> UrlParts<'_> {
@@ -141,15 +108,9 @@ fn parts(url: &Url) -> UrlParts<'_> {
     }
 }
 
-/// Whether `url` is the canvas this shell serves, exactly.
-#[must_use]
-pub fn is_canvas_url(app: &AppHandle, url: &Url) -> bool {
-    is_canvas_origin(&parts(url), canvas_port(app))
-}
-
 /// The second lock on every canvas command: the calling webview is the canvas's, and the
-/// page in it is on the canvas server's exact origin — not another local server's page that
-/// found its way into the webview, whatever a capability file says.
+/// page in it is the application's canvas page — not the panes page, and not another page
+/// that found its way into the webview, whatever a capability file says.
 pub fn from_canvas_page(webview: &Webview) -> Result<(), String> {
     if webview.label() != CANVAS {
         return Err(format!(
@@ -160,16 +121,16 @@ pub fn from_canvas_page(webview: &Webview) -> Result<(), String> {
     let url = webview
         .url()
         .map_err(|_| "the calling page's address could not be read".to_owned())?;
-    if is_canvas_url(webview.app_handle(), &url) {
+    if canvas_may_navigate(&parts(&url)) {
         Ok(())
     } else {
-        Err("this command answers the canvas this application serves, and no other page".into())
+        Err("this command answers the canvas page of this application, and no other page".into())
     }
 }
 
 /// A debug build's way to let the canvas's webview go anywhere, so the acceptance can put
-/// another server's page in it and show that page is refused every canvas command anyway
-/// (N-WP26s). **Read only by a debug build**; a release build never looks at it.
+/// another page in it and show that page is refused every canvas command anyway (N-WP26s).
+/// **Read only by a debug build**; a release build never looks at it.
 pub const UNLOCK_NAVIGATION_VAR: &str = "NAZAR_ACCEPTANCE_CANVAS_GOES_ANYWHERE";
 
 fn navigation_unlocked() -> bool {
@@ -177,12 +138,12 @@ fn navigation_unlocked() -> bool {
         && std::env::var_os(UNLOCK_NAVIGATION_VAR).is_some_and(|value| value == "1")
 }
 
-fn canvas_may_navigate_to(app: &AppHandle, url: &Url) -> bool {
+fn canvas_may_navigate_to(url: &Url) -> bool {
     if navigation_unlocked() {
         eprintln!("nazar-desktop: the canvas's navigation rule is off for this debug run");
         return true;
     }
-    canvas_may_navigate(&parts(url), canvas_port(app))
+    canvas_may_navigate(&parts(url))
 }
 
 /// Ask a rule, and say so on the console when it refuses: a navigation that silently does
@@ -210,7 +171,10 @@ mod platform {
         Window, WindowEvent,
     };
 
-    use super::{CANVAS, MAIN_WINDOW, PANES, allowed, canvas_may_navigate_to, main_config};
+    use super::{
+        CANVAS, CANVAS_PAGE, MAIN_WINDOW, PANES, allowed, canvas_may_navigate_to, main_config,
+        parts,
+    };
     use crate::switches::{Runtime, Switches, label};
 
     /// N-WP26s: turn off the keys WebView2 keeps for a browser — F5 and Ctrl+R reload,
@@ -262,9 +226,8 @@ mod platform {
         let window = WindowBuilder::from_config(app, &main_config(app)?)?.build()?;
         let size = window.inner_size()?;
 
-        let handle = app.handle().clone();
-        let builder = WebviewBuilder::new(CANVAS, WebviewUrl::App("index.html".into()))
-            .on_navigation(move |url| allowed(url, |url| canvas_may_navigate_to(&handle, url)));
+        let builder = WebviewBuilder::new(CANVAS, WebviewUrl::App(CANVAS_PAGE.into()))
+            .on_navigation(|url| allowed(url, canvas_may_navigate_to));
         let canvas = if runtime.enabled {
             window.add_child(builder, PhysicalPosition::new(0, 0), size)?
         } else {
@@ -386,7 +349,7 @@ mod platform {
     }
 
     fn panes_may_navigate_to(url: &Url) -> bool {
-        panes_may_navigate(url.scheme(), url.host_str())
+        panes_may_navigate(&parts(url))
     }
 
     fn rect(bounds: Bounds) -> Rect {
@@ -536,68 +499,52 @@ mod platform {
 mod tests {
     use super::*;
 
-    const PORT: u16 = 50_139;
-
-    fn may(url: &str, server: Option<u16>) -> bool {
+    fn may(url: &str) -> bool {
         let url = Url::parse(url).expect("a URL");
-        canvas_may_navigate(&parts(&url), server)
+        canvas_may_navigate(&parts(&url))
     }
 
     /// N-WP26s, read through the same URL parser the webview's navigation handler is given:
-    /// the canvas's webview goes to the boot page and to its own server's exact origin.
+    /// the canvas's webview shows the canvas page, with any query or fragment, and nothing
+    /// else.
     #[test]
-    fn the_canvas_webview_goes_to_its_own_server_and_nowhere_else() {
+    fn the_canvas_webview_goes_to_the_canvas_page_and_nowhere_else() {
         for allowed in [
-            "http://127.0.0.1:50139/",
-            "http://127.0.0.1:50139/index.html?demo=1",
-            "HTTP://127.0.0.1:50139/",
-            "http://tauri.localhost/",
-            "https://tauri.localhost/index.html",
-            "tauri://localhost/",
+            "http://tauri.localhost/canvas/index.html",
+            "http://tauri.localhost/canvas/index.html?demo=1",
+            "http://tauri.localhost/canvas/index.html#history",
+            "HTTP://TAURI.LOCALHOST/canvas/index.html",
+            "https://tauri.localhost/canvas/index.html",
+            "tauri://localhost/canvas/index.html",
         ] {
-            assert!(may(allowed, Some(PORT)), "{allowed}");
+            assert!(may(allowed), "{allowed}");
         }
         for refused in [
-            "http://127.0.0.1:50140/",
-            "http://127.0.0.1/",
-            "http://127.0.0.1:80/",
-            "http://localhost:50139/",
-            "http://LOCALHOST:50139/",
-            "https://127.0.0.1:50139/",
-            "http://[::1]:50139/",
-            "http://127.0.0.1:50139@evil.example/",
-            "http://evil.example@127.0.0.1:50139/",
-            "http://user:pass@127.0.0.1:50139/",
-            "http://127.0.0.1.evil.example:50139/",
-            "http://127.0.0.2:50139/",
+            "http://tauri.localhost/",
+            "http://tauri.localhost/index.html",
             "http://tauri.localhost/panes.html",
-            "http://tauri.localhost:50139/",
+            "tauri://localhost/panes.html",
+            "http://tauri.localhost/canvas/",
+            "http://tauri.localhost/canvas/bundle.js",
+            "http://tauri.localhost:8080/canvas/index.html",
+            "http://user:pass@tauri.localhost/canvas/index.html",
+            "http://tauri.localhost.evil.example/canvas/index.html",
+            "http://127.0.0.1:50139/",
+            "http://localhost/canvas/index.html",
             "https://github.com/xfurqan0/nazar",
             "file:///C:/Windows/win.ini",
             "data:text/html,<p>x</p>",
             "javascript:alert(1)",
             "about:blank",
-            "ws://127.0.0.1:50139/",
         ] {
-            assert!(!may(refused, Some(PORT)), "{refused}");
+            assert!(!may(refused), "{refused}");
         }
-        // A trailing dot is the same IPv4 address to the parser, or refused: either way no
-        // other host gets in.
-        let dotted = Url::parse("http://127.0.0.1.:50139/").expect("a URL");
-        assert_eq!(
-            may(dotted.as_str(), Some(PORT)),
-            dotted.host_str() == Some("127.0.0.1"),
-            "{dotted}"
-        );
-        // Before the server is up, and while it is restarted: only the boot page.
-        assert!(!may("http://127.0.0.1:50139/", None));
-        assert!(may("http://tauri.localhost/", None));
     }
 
     #[test]
-    fn the_address_the_canvas_is_sent_to_is_the_one_it_may_go_to() {
-        assert!(may(&canvas_url(PORT), Some(PORT)));
-        assert_eq!(canvas_url(PORT), "http://127.0.0.1:50139/");
+    fn the_page_the_canvas_is_given_is_the_one_it_may_show() {
+        assert!(may(&format!("http://tauri.localhost/{CANVAS_PAGE}")));
+        assert!(may(&format!("tauri://localhost/{CANVAS_PAGE}")));
     }
 }
 
@@ -608,20 +555,20 @@ mod tests {
 #[cfg(not(windows))]
 mod platform {
     use nazar_shell::views::PaneView;
-    use tauri::{App, AppHandle, Manager, WebviewWindow, WebviewWindowBuilder};
+    use tauri::{App, AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
-    use super::{CANVAS, allowed, canvas_may_navigate_to, main_config};
+    use super::{CANVAS, CANVAS_PAGE, allowed, canvas_may_navigate_to, main_config};
     use crate::switches::Runtime;
 
     /// Build the window `tauri.conf.json` declares, as Tauri used to, under the label the
-    /// capabilities name. The module is never on here: the terminals are Windows-only until
-    /// N-WP29, and `Runtime::at_start` says so.
+    /// capabilities name and showing the canvas page. The module is never on here: the
+    /// terminals are Windows-only until N-WP29, and `Runtime::at_start` says so.
     pub fn build(app: &App, _runtime: Runtime) -> tauri::Result<()> {
         let mut config = main_config(app)?;
         config.label = CANVAS.to_owned();
-        let handle = app.handle().clone();
+        config.url = WebviewUrl::App(CANVAS_PAGE.into());
         WebviewWindowBuilder::from_config(app, &config)?
-            .on_navigation(move |url| allowed(url, |url| canvas_may_navigate_to(&handle, url)))
+            .on_navigation(|url| allowed(url, canvas_may_navigate_to))
             .build()?;
         Ok(())
     }

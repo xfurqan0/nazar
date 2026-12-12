@@ -1,61 +1,45 @@
-//! Nazar's desktop shell.
+//! Nazar's desktop application.
 //!
-//! A window, a tray icon, and one thing a browser tab cannot do: jump from a session card
-//! to the terminal running that session. Everything else — the canvas, the readers, the
-//! history panel — is the same code `npx @xfurqan0/nazar` runs, started here as a child
-//! process and reached over the loopback address.
+//! A window, a tray icon, the canvas, and one thing a browser tab cannot do: jump from a
+//! session card to the terminal running that session. The canvas is this application's own
+//! page (`shell/canvas/`, built from `packages/ui`), and what it draws comes from the data
+//! engine running in this process (`nazar_core::engine`, `data.rs`): no server, no port, no
+//! Node.
 //!
 //! ```text
 //!   nazar-desktop.exe
 //!     ├─ tray icon (bead)  Open · Refresh · Quit
-//!     ├─ window            boot page → http://127.0.0.1:<free>/  (the canvas)
-//!     └─ node <resources>/server/bin/nazar.mjs --no-open --port <free>
+//!     ├─ window            webview "canvas": the canvas page, asking `data.rs` for state
+//!     │                    webview "panes":  the terminals, when the module is on
+//!     └─ data engine       the readers on their pollers, the join on its thread
 //! ```
 //!
-//! **Why the canvas is served rather than embedded.** Browser mode is first-class and
-//! stays that way: `npx @xfurqan0/nazar` is the install-free entry point and the one most
-//! people will ever use. Embedding a copy of the canvas in the application would give two
-//! builds of one page, and every fix would have to land twice. So there is one canvas,
-//! served by one server, and the shell is a window around it. The seam costs one thing —
-//! the canvas is a *remote* origin as far as Tauri is concerned, which is why
-//! `capabilities/canvas.json` exists and says so at length.
-//!
-//! **Why there is no bundled Node.** Claude Code is a Node program. A machine with no Node
-//! has no Claude Code sessions, and a monitor with nothing to monitor has no user. The
-//! check in [`node`] is the whole contingency, and when it fails the window says what is
-//! missing instead of staying empty. `README.md` makes the same argument to the reader.
-//!
-//! **What it writes.** One file, `%APPDATA%\nazar\desktop.json`, holding the shell's own
-//! settings: the start-with-Windows switch, the loopback port the canvas is served on, the
-//! switches the settings panel offers (`config.rs` lists them), and since N-WP28 the
-//! terminals' arrangement per tab with each terminal's folder (`remember.rs`). The promise
-//! that Nazar writes nothing is about *your* machine's Claude Code data — no hooks, no
-//! settings edits, no copies of transcripts — and `test/no-writes.test.ts` still gates the
-//! whole of the shipped JavaScript. A desktop application that could not remember whether
-//! you asked it to start with Windows would be a worse application, and one that forgot
-//! your canvas every launch was a worse application, which is what the port is for
-//! (N-WP9; `config.rs` has the reasoning).
+//! **What it writes.** One file, `%APPDATA%\nazar\desktop.json`, holding the application's
+//! own settings: the start-with-Windows switch, the switches the settings panel offers
+//! (`config.rs` lists them), and since N-WP28 the terminals' arrangement per tab with each
+//! terminal's folder (`remember.rs`). The promise that Nazar writes nothing is about *your*
+//! machine's Claude Code data — no hooks, no settings edits, no copies of transcripts — and
+//! `crates/nazar-core/tests/no_writes.rs` gates every reader. The canvas keeps its own
+//! workspace (layout, tabs, notes, names, colours, theme) in the page's local storage.
 //!
 //! **What it can start (N-WP24, N-WP26).** The panes module (`docs/PANES.md`) opens real
 //! terminals in the same window as the canvas, in a webview of their own (`webviews.rs`,
-//! `panes.rs`). It is the first thing in this application that launches a process the user
-//! asked for, so on Windows it has a switch of its own in the canvas's settings, **off on
-//! install** (`switches.rs`), and with it off nothing of the module exists. Two more
-//! switches, also off on install, start `claude` or `codex` in every new terminal. Since
-//! N-WP27 a session's card and the pane it runs in are linked (`links.rs`): the pane wears
-//! the card's name and state, and the jump shows a linked pane instead of raising a window.
-//! Since N-WP28 the arrangement comes back after a restart as plain shells, and closing a
-//! pane or quitting asks first when it would end an agent (`remember.rs`, `ending.rs`).
-//! A debug
-//! build's `--panes` and `--panes-alone` turn the module on for one run without writing
-//! anything, for the acceptance scripts; a release build ignores both.
+//! `panes.rs`). It has a switch of its own in the canvas's settings, **off on install**
+//! (`switches.rs`), and with it off nothing of the module exists. Two more switches, also
+//! off on install, start `claude` or `codex` in every new terminal. Since N-WP27 a session's
+//! card and the pane it runs in are linked (`links.rs`). Since N-WP28 the arrangement comes
+//! back after a restart as plain shells, and closing a pane or quitting asks first when it
+//! would end an agent (`remember.rs`, `ending.rs`). The data engine starts one process of
+//! its own: `claude agents --json`, every 25 s, the liveness gate (`nazar_core::claude_agents`).
+//! A debug build's `--panes` and `--panes-alone` turn the module on for one run without
+//! writing anything, for the acceptance scripts; a release build ignores both.
 
 // A shell with a tray icon has no console. Kept in debug builds so `--jump` and `--version`
 // can print, which is what the live check on a development machine uses.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod boot;
 mod config;
+mod data;
 // N-WP28: what ends, and asking first. Off Windows no pane exists, so nothing ever asks.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod ending;
@@ -75,12 +59,11 @@ mod jump;
 // N-WP27: card and pane, linked. Off Windows no pane exists, so nothing is ever linked.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod links;
-mod node;
+mod opener;
 mod panes;
 // N-WP28: what is remembered. Off Windows the module is never on, so nothing is.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod remember;
-mod server;
 mod strings;
 // N-WP26. Off Windows the module is never on, so its state is built and never driven.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -94,19 +77,14 @@ use std::sync::Mutex;
 
 use nazar_shell::views::PaneView;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
+use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 use tauri_plugin_autostart::ManagerExt;
 
-use boot::{BootState, phase};
 use config::Config;
 use jump::JumpOutcome;
-use server::ServerHandle;
 
 /// Version of this build, from `Cargo.toml`.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-
-/// The event the boot page listens for.
-const BOOT_EVENT: &str = "boot-state";
 
 /// What the startup entry passes back, and what a user can pass by hand: open no window.
 const HIDDEN_FLAG: &str = "--hidden";
@@ -133,7 +111,7 @@ Debug builds only:
   --quit           Ask the running copy to quit, as the tray's Quit does.
 ";
 
-const HELP: &str = "nazar-desktop - the Nazar canvas in a window and in the tray
+const HELP: &str = "nazar-desktop - Nazar: your agents on a canvas, in a window and in the tray
 
 Usage:
   nazar-desktop [--hidden]
@@ -144,18 +122,15 @@ Options:
   --hidden         Start in the tray without opening the window. This is what the
                    \"start with Windows\" entry passes.
   --jump <pid>     Run the jump ladder against one process id, print what it found as
-                   JSON, and exit. No window, no tray, no server.
+                   JSON, and exit. No window, no tray, no data engine.
   -h, --help       Show this help
   -v, --version    Print the version
 
-The canvas itself is the same one \"npx @xfurqan0/nazar\" serves. This application starts
-it on a free port on 127.0.0.1 and shows it; it installs nothing into Claude Code.
+It reads Claude Code's and Codex's session files and installs nothing into either.
 ";
 
-/// Everything the application shares between the boot thread, the commands and the tray.
+/// The settings, shared between the commands, the tray and the engine's start.
 struct Shell {
-    boot: Mutex<BootState>,
-    server: Mutex<Option<ServerHandle>>,
     config: Mutex<Config>,
 }
 
@@ -203,7 +178,7 @@ fn main() {
     let panes_flag = panes_override(&arguments);
 
     let application = tauri::Builder::default()
-        // First, as the plugin requires. A second launch does not start a second server:
+        // First, as the plugin requires. A second launch does not start a second engine:
         // it shows the first one's window and leaves.
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             // N-WP28: a debug build's `--quit`, for the acceptance; a release build shows
@@ -222,16 +197,18 @@ fn main() {
             Some(vec![HIDDEN_FLAG]),
         ))
         .invoke_handler(tauri::generate_handler![
-            boot_state,
             shell_info,
             jump_to_session,
             get_autostart,
             set_autostart,
             get_task_text_off,
             set_task_text_off,
-            get_remotes,
-            set_remotes,
-            open_download_page,
+            opener::open_link,
+            data::state_subscribe,
+            data::state_next,
+            data::history_list,
+            data::history_ids,
+            data::history_open,
             switches::get_panes,
             switches::set_panes,
             switches::set_tabs,
@@ -255,20 +232,17 @@ fn main() {
             let config = Config::load();
             // N-WP26: the module as this run starts it — the setting, or a debug build's flag.
             let runtime = switches::Runtime::at_start(&config.panes, panes_flag);
+            let task_text = config.task_text_allowed();
             app.manage(Shell {
-                boot: Mutex::new(BootState::starting(VERSION)),
-                server: Mutex::new(None),
                 config: Mutex::new(config),
             });
+            app.manage(data::Data::default());
             // Managed whether or not the panes page exists, so the pane commands always
             // have their state; without the page there is no webview they are granted to.
             app.manage(panes::Terminals::default());
             app.manage(switches::Switches::new(runtime));
             // N-WP27: the links, in memory only; its worker starts with the module.
             app.manage(links::Linker::default());
-            // N-WP26s: the canvas server's port, which the canvas's webview and commands are
-            // held to exactly. None until the server is up.
-            app.manage(webviews::CanvasOrigin::default());
             // N-WP28: what this page has brought back, and the quit question.
             app.manage(remember::Memory::default());
             app.manage(ending::Ending::default());
@@ -285,10 +259,13 @@ fn main() {
                 show_main_window(app.handle());
             }
 
-            // Everything slow happens here rather than on the main thread: the version
-            // check spawns a process, the server takes a moment to bind, and a window
-            // that is not painting while it waits is a window that looks broken.
-            std::thread::spawn(move || boot_up(&handle));
+            // The engine's first passes run here rather than on the main thread: the agents
+            // gate has a 5 s budget, and a window that is not painting while it waits is a
+            // window that looks broken. The canvas says "connecting" until the first
+            // snapshot, as it did while the server started.
+            std::thread::Builder::new()
+                .name("nazar-engine-start".into())
+                .spawn(move || start_engine(&handle, task_text))?;
             Ok(())
         })
         .on_window_event(|window, event| match event {
@@ -322,7 +299,7 @@ fn main() {
 /// on. The flags remain for the acceptance scripts, which start a build with a throwaway
 /// home and want the module on without a setting written first; nothing an installed copy
 /// can be started with reaches them. A flag rather than an environment variable, because a
-/// variable would be inherited by every shell the panes start and by the canvas server.
+/// variable would be inherited by every shell the panes start.
 fn panes_override(arguments: &[String]) -> Option<PaneView> {
     if !cfg!(debug_assertions) {
         return None;
@@ -413,196 +390,14 @@ fn handled_on_the_command_line(arguments: &[String]) -> bool {
  * Starting up
  * ------------------------------------------------------------------ */
 
-/// Check Node, start the server, and send the window to the canvas.
-///
-/// Runs on its own thread. Every step publishes what it is doing, so the window is never
-/// silent about what it is waiting for.
-fn boot_up(app: &AppHandle) {
-    let entry = server::resolve_entry(app.path().resource_dir().ok().as_deref());
-
-    publish(app, |state| {
-        state.moved_to(
-            phase::CHECKING_NODE,
-            "looking for a Node runtime on this machine",
-        )
-    });
-
-    let check = node::check();
-    if !check.is_usable() {
-        // Best effort, and it usually produces nothing: a machine with no usable Node
-        // cannot run `nazar doctor` either. Trying costs one failed spawn and sometimes
-        // answers, because "too old" is not the same as "absent".
-        let report = entry.as_deref().and_then(node::doctor);
-        let (phase, detail) = describe(&check);
-        publish(app, |state| {
-            state
-                .moved_to(phase, detail.clone())
-                .with_doctor(report.clone())
-        });
-        show_main_window(app);
-        return;
-    }
-
-    let Some(entry) = entry else {
-        publish(app, |state| {
-            state.moved_to(
-                phase::SERVER_FAILED,
-                "the packaged canvas server is missing from this installation",
-            )
-        });
-        show_main_window(app);
+/// Start the data engine. A failure is said on the console and leaves the canvas saying it
+/// is connecting; the only way it fails is a machine with no home directory or no threads.
+fn start_engine(app: &AppHandle, task_text: bool) {
+    let Some(data) = app.try_state::<data::Data>() else {
         return;
     };
-
-    // The path is in the sentence on purpose. A server that will not start is nearly
-    // always a server that was looked for in the wrong place, and "starting the canvas"
-    // on its own leaves the one fact that would explain it out of the only screen the
-    // user has.
-    let entry_shown = entry.display().to_string();
-    publish(app, |state| {
-        state.moved_to(
-            phase::STARTING_SERVER,
-            format!("starting {entry_shown} on 127.0.0.1"),
-        )
-    });
-
-    // N-WP9: the port the canvas came up on last time. Reusing it is what keeps the
-    // arrangement, the tabs, the notes and the card names, all of which the browser
-    // stores per origin and an origin includes the port. `config.rs` argues it in full.
-    let stored = app
-        .try_state::<Shell>()
-        .and_then(|shell| shell.config.lock().ok().and_then(|config| config.port));
-
-    // N-WP15a: recording mode, read from the same file and passed to the child as
-    // `--no-task-text`. Absent settings mean "the browser decides", which is what
-    // every machine that has never touched the switch gets.
-    let task_text = app
-        .try_state::<Shell>()
-        .and_then(|shell| {
-            shell
-                .config
-                .lock()
-                .ok()
-                .map(|config| config.task_text_allowed())
-        })
-        .unwrap_or(true);
-
-    // N-WP17a: the ssh aliases, from the same file and passed as `--remote a,b`. Empty
-    // on every machine that has not typed one, and an empty list spawns nothing.
-    let remotes = app
-        .try_state::<Shell>()
-        .and_then(|shell| shell.config.lock().ok().map(|config| config.remotes()))
-        .unwrap_or_default();
-
-    match server::start(&entry, stored, task_text, &remotes) {
-        Ok(handle) => {
-            let url = handle.url.clone();
-            let port = handle.port;
-            let adopted = handle.adopted;
-            if let Some(shell) = app.try_state::<Shell>() {
-                if let Ok(mut slot) = shell.server.lock() {
-                    *slot = Some(handle);
-                }
-                // Written only when the number actually changed, so the settings file's
-                // modification time keeps meaning "a setting changed".
-                if let Ok(mut config) = shell.config.lock() {
-                    let _ = config.remember_port(port);
-                }
-            }
-            publish(app, |state| {
-                state
-                    .moved_to(
-                        phase::READY,
-                        if adopted {
-                            format!("the canvas was already up on 127.0.0.1:{port}")
-                        } else {
-                            format!("the canvas is up on 127.0.0.1:{port}")
-                        },
-                    )
-                    .with_url(&url)
-            });
-            go_to_canvas(app, port);
-        }
-        Err(error) => {
-            let report = node::doctor(&entry);
-            publish(app, |state| {
-                state
-                    .moved_to(phase::SERVER_FAILED, error.clone())
-                    .with_doctor(report.clone())
-            });
-            show_main_window(app);
-        }
-    }
-}
-
-/// Turn a failed Node check into a phase and a sentence.
-fn describe(check: &nazar_shell::node::NodeCheck) -> (&'static str, String) {
-    use nazar_shell::node::{MINIMUM_MAJOR, NodeCheck};
-    match check {
-        NodeCheck::Missing => (
-            phase::NODE_MISSING,
-            "\"node --version\" could not be run at all".to_owned(),
-        ),
-        NodeCheck::TooOld(version) => (
-            phase::NODE_TOO_OLD,
-            format!(
-                "this machine has Node {version}; Nazar's server needs {MINIMUM_MAJOR} or newer"
-            ),
-        ),
-        NodeCheck::Unreadable(text) => (
-            phase::NODE_UNREADABLE,
-            if text.is_empty() {
-                "\"node --version\" printed nothing".to_owned()
-            } else {
-                format!("\"node --version\" printed: {text}")
-            },
-        ),
-        // Never reached: the caller checks `is_usable` first. A wrong phase here would be
-        // a lie on screen, so it says the honest thing rather than a plausible one.
-        NodeCheck::Ok(_) => (phase::CHECKING_NODE, String::new()),
-    }
-}
-
-/// Replace the boot state and tell the page.
-fn publish(app: &AppHandle, change: impl FnOnce(&BootState) -> BootState) {
-    let Some(shell) = app.try_state::<Shell>() else {
-        return;
-    };
-    let next = {
-        let Ok(mut state) = shell.boot.lock() else {
-            return;
-        };
-        *state = change(&state);
-        state.clone()
-    };
-    let _ = app.emit(BOOT_EVENT, next);
-}
-
-/// Point the webview at the canvas on `port`.
-///
-/// Done here rather than from the boot page: the URL is already known on this side, and a
-/// page that navigated itself would be trusting an address that arrived over IPC.
-///
-/// N-WP26s: the port is recorded first, because the canvas's webview may navigate to the
-/// canvas server's exact origin and nowhere else, and its commands answer only a page there.
-/// The address is built from the port, so the rule and the navigation agree on the host.
-fn go_to_canvas(app: &AppHandle, port: u16) {
-    webviews::set_canvas_port(app, Some(port));
-    let Some(canvas) = webviews::canvas(app) else {
-        return;
-    };
-    match tauri::Url::parse(&webviews::canvas_url(port)) {
-        Ok(parsed) => {
-            let _ = canvas.navigate(parsed);
-        }
-        Err(error) => {
-            publish(app, |state| {
-                state.moved_to(
-                    phase::SERVER_FAILED,
-                    format!("the server announced an address that cannot be opened: {error}"),
-                )
-            });
-        }
+    if let Err(error) = data.start(task_text) {
+        eprintln!("nazar-desktop: {error}");
     }
 }
 
@@ -633,72 +428,15 @@ pub fn reload_main_window(app: &AppHandle) {
     let Some(canvas) = webviews::canvas(app) else {
         return;
     };
-    // The canvas is a remote page, so `location.reload()` is the reload that keeps the
-    // address. Re-navigating would work too and would lose the scroll position. Only the
-    // canvas: reloading the panes page would end its terminals (`webviews.rs`).
+    // `location.reload()` keeps the address and its query (demo mode). Only the canvas:
+    // reloading the panes page would end its terminals (`webviews.rs`).
     let _ = canvas.eval("window.location.reload()");
     show_main_window(app);
 }
 
-/// Stop the child server, if one is running.
-fn stop_server(app: &AppHandle) {
-    // N-WP26s: from here no page is the canvas until a server is up again.
-    webviews::set_canvas_port(app, None);
-    if let Some(shell) = app.try_state::<Shell>()
-        && let Ok(mut slot) = shell.server.lock()
-        && let Some(mut handle) = slot.take()
-    {
-        handle.stop();
-    }
-}
-
-/// N-WP15a: stop the child server and start another one with the current settings.
-///
-/// The one thing in this application that changes the *server's* command line while it is
-/// running, and it exists because recording mode has to be a flag rather than a filter —
-/// see `set_task_text_off`. Everything it needs is already here: `boot_up` resolves the
-/// entry, `server::start` picks the port, and the stored port is reused when it is free,
-/// so the webview usually comes back to the same origin and the user's arrangement with
-/// it.
-///
-/// An **adopted** server is not ours to stop, and `server::start` will not adopt one while
-/// recording mode is on, so the pair is consistent: turning the mode on always ends with
-/// a server this shell started and knows the flags of.
-fn restart_server(app: &AppHandle) -> Result<(), String> {
-    let entry = server::resolve_entry(app.path().resource_dir().ok().as_deref())
-        .ok_or_else(|| "the packaged canvas server is missing from this installation".to_owned())?;
-
-    stop_server(app);
-
-    let Some(shell) = app.try_state::<Shell>() else {
-        return Err("the shell is not ready".to_owned());
-    };
-    let (stored, task_text, remotes) = {
-        let config = shell
-            .config
-            .lock()
-            .map_err(|_| "the settings are locked".to_owned())?;
-        (config.port, config.task_text_allowed(), config.remotes())
-    };
-
-    let handle = server::start(&entry, stored, task_text, &remotes)?;
-    let port = handle.port;
-    if let Ok(mut slot) = shell.server.lock() {
-        *slot = Some(handle);
-    }
-    if let Ok(mut config) = shell.config.lock() {
-        let _ = config.remember_port(port);
-    }
-    // N-WP26s: the canvas's allowed origin follows the port, which a restart may change.
-    go_to_canvas(app, port);
-    Ok(())
-}
-
-/// Quit: the server first, then the process. N-WP28: the tray's Quit goes through
-/// `ending::request_quit` first, which asks before it ends an agent and comes here when
-/// nothing would end or the person said to.
+/// Quit. N-WP28: the tray's Quit goes through `ending::request_quit` first, which asks
+/// before it ends an agent and comes here when nothing would end or the person said to.
 pub fn shut_down(app: &AppHandle) {
-    stop_server(app);
     app.exit(0);
     // N-WP28: the exit is a request the window's event loop acts on, and measured, it acted
     // on it 0.5 to 18.7 s later — tao (0.35) leaves its loop only at the first paint after the
@@ -731,16 +469,16 @@ const EXIT_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 /// Set by whichever of the two exit paths gets there first, so the work is done once.
 static EXITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// What ends with the application, in order: the server, the link worker, a write the
+/// What ends with the application, in order: the data engine, the link worker, a write the
 /// arrangement still owes, and the terminals. Once, whichever path calls it first.
 fn exit_work(app: &AppHandle) {
     if EXITING.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return;
     }
-    // The child server goes before this process does. On Windows the job object in
-    // `server.rs` would take it anyway, but a shell that relied on that would be relying on
-    // a safety net for its ordinary path.
-    stop_server(app);
+    // The engine's threads end first; a pass in progress (or an agents gate) finishes.
+    if let Some(data) = app.try_state::<data::Data>() {
+        data.stop();
+    }
     // N-WP26s: the link worker stops before the terminals it reads go.
     links::shut_down(app);
     // N-WP28: the arrangement as it was last proposed, should a write have failed. The
@@ -774,22 +512,12 @@ fn reconcile_autostart(app: &AppHandle) {
  * Commands
  * ------------------------------------------------------------------ */
 
-/// The current boot state, for a page that loaded after the answer was known.
-#[tauri::command]
-fn boot_state(shell: tauri::State<'_, Shell>) -> BootState {
-    shell
-        .boot
-        .lock()
-        .map(|state| state.clone())
-        .unwrap_or_else(|_| BootState::starting(VERSION))
-}
-
 /// What the canvas needs to know about the thing hosting it.
 ///
 /// **N-WP26s: every canvas command asks [`webviews::from_canvas_page`] first** — the calling
-/// webview is the canvas's and the page in it is on the canvas server's exact origin. The
-/// capability matches any port on 127.0.0.1, so this is the lock that keeps another local
-/// server's page off these commands even if it were ever shown in the canvas's webview.
+/// webview is the canvas's and the page in it is the application's canvas page. The
+/// capability is granted by webview label, so this is the lock that keeps any other page —
+/// the panes page, or a page forced into the canvas's webview — off these commands.
 #[tauri::command]
 fn shell_info(webview: tauri::Webview) -> Result<ShellInfo, String> {
     webviews::from_canvas_page(&webview)?;
@@ -845,9 +573,9 @@ fn set_autostart(app: AppHandle, webview: tauri::Webview, enabled: bool) -> Resu
 
 /// N-WP15a: is this machine in recording mode?
 ///
-/// `true` means the child server was started with `--no-task-text`. The canvas asks once,
-/// when the settings panel is built, so the switch is painted from the machine's own
-/// answer rather than from a value the page remembered.
+/// `true` means the data engine was started without task text: no reader reads the human
+/// turn's text, so it is never in this process. The canvas asks once, when the settings
+/// panel is built, so the switch is painted from the machine's own answer.
 #[tauri::command]
 fn get_task_text_off(
     webview: tauri::Webview,
@@ -861,109 +589,48 @@ fn get_task_text_off(
         .unwrap_or(false))
 }
 
-/// Turn recording mode on or off, and restart the canvas server so it takes effect.
+/// Turn recording mode on or off, and restart the data engine so it takes effect.
 ///
-/// Answers with the state it actually reached, not the one it was asked for — the same
-/// contract [`set_autostart`] keeps, and here it matters more: a restart can fail, and a
-/// switch claiming task text is off while a server that reads it is still running would
-/// be the one lie this feature must never tell. So the setting is written, the server is
-/// restarted, and **a failed restart puts the setting back** before answering.
-///
-/// The window is re-pointed at whatever URL came back. It is nearly always the same one —
-/// `plan_port` reuses the stored port when it is free, which is what keeps the browser's
-/// arrangement — but a restart that had to take a different port would otherwise leave
-/// the webview showing a dead address.
+/// Answers with the state it actually reached, not the one it was asked for: the setting is
+/// written, the engine is stopped — and with it every reader, every tree, every cache and the
+/// history scanner's parsed sessions — and a new one is started with its readers built for
+/// the new answer. **A failed start puts the setting back** before answering, so the switch
+/// never claims task text is off while readers that read it are running. The old engine's
+/// last snapshot is dropped before the new one starts, so nothing it read reaches a page.
 #[tauri::command]
-fn set_task_text_off(app: AppHandle, webview: tauri::Webview, off: bool) -> Result<bool, String> {
-    webviews::from_canvas_page(&webview)?;
-    let Some(shell) = app.try_state::<Shell>() else {
-        return Err("the shell is not ready".to_owned());
-    };
-
-    {
-        let mut config = shell
-            .config
-            .lock()
-            .map_err(|_| "the settings are locked".to_owned())?;
-        config.set_task_text_allowed(!off)?;
-    }
-
-    match restart_server(&app) {
-        Ok(()) => Ok(off),
-        Err(error) => {
-            // Put the file back, so the switch and the running server agree again.
-            if let Ok(mut config) = shell.config.lock() {
-                let _ = config.set_task_text_allowed(off);
-            }
-            Err(error)
-        }
-    }
-}
-
-/// N-WP17a: the ssh aliases this machine is reading, in the order they were typed.
-///
-/// Asked once, when the settings panel is built, so the field is filled from the file
-/// rather than from anything the page remembered.
-#[tauri::command]
-fn get_remotes(
-    webview: tauri::Webview,
-    shell: tauri::State<'_, Shell>,
-) -> Result<Vec<String>, String> {
-    webviews::from_canvas_page(&webview)?;
-    Ok(shell
-        .config
-        .lock()
-        .map(|config| config.remotes())
-        .unwrap_or_default())
-}
-
-/// Replace the list and restart the canvas server so it takes effect.
-///
-/// The same contract as [`set_task_text_off`], and it is the same feature underneath:
-/// the hosts are a flag on the child's command line, so changing them is a restart, and
-/// a restart that fails puts the file back before answering. It returns the list it
-/// actually reached — validated and de-duplicated — so a field that was typed loosely is
-/// repainted with what the machine is really doing.
-#[tauri::command]
-fn set_remotes(
+async fn set_task_text_off(
     app: AppHandle,
     webview: tauri::Webview,
-    aliases: Vec<String>,
-) -> Result<Vec<String>, String> {
+    off: bool,
+) -> Result<bool, String> {
     webviews::from_canvas_page(&webview)?;
-    let Some(shell) = app.try_state::<Shell>() else {
-        return Err("the shell is not ready".to_owned());
-    };
-
-    let before = {
-        let mut config = shell
-            .config
-            .lock()
-            .map_err(|_| "the settings are locked".to_owned())?;
-        let before = config.remotes();
-        config.set_remotes(&aliases)?;
-        before
-    };
-
-    match restart_server(&app) {
-        Ok(()) => Ok(shell
-            .config
-            .lock()
-            .map(|config| config.remotes())
-            .unwrap_or_default()),
-        Err(error) => {
-            if let Ok(mut config) = shell.config.lock() {
-                let _ = config.set_remotes(&before);
-            }
-            Err(error)
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(shell) = app.try_state::<Shell>() else {
+            return Err("the shell is not ready".to_owned());
+        };
+        {
+            let mut config = shell
+                .config
+                .lock()
+                .map_err(|_| "the settings are locked".to_owned())?;
+            config.set_task_text_allowed(!off)?;
         }
-    }
-}
-
-/// Open the Node download page in the machine's browser.
-#[tauri::command]
-fn open_download_page() -> Result<(), String> {
-    node::open_download_page()
+        let Some(data) = app.try_state::<data::Data>() else {
+            return Err("the shell is not ready".to_owned());
+        };
+        match data.restart(!off) {
+            Ok(()) => Ok(off),
+            Err(error) => {
+                if let Ok(mut config) = shell.config.lock() {
+                    let _ = config.set_task_text_allowed(off);
+                }
+                let _ = data.restart(off);
+                Err(error)
+            }
+        }
+    })
+    .await
+    .map_err(|_| "the switch could not be applied".to_owned())?
 }
 
 #[cfg(test)]

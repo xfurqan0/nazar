@@ -39,8 +39,8 @@
 //!
 //! **One `Channel` per terminal.** Tauri's events are for small JSON payloads; a channel is
 //! an ordered stream, and N-WP22 measured one keeping up with ConPTY's own speed (with raw
-//! bytes; N-WP26s moved it to base64 strings and measured again, `docs/PROJECT.md` §8). The bytes go from here to the panes page and nowhere else: never through the
-//! Node server, never onto the SSE wire, never parsed (`docs/PANES.md`, "What it
+//! bytes; N-WP26s moved it to base64 strings and measured again, `docs/PROJECT.md` §8). The bytes go from here to the panes page and nowhere else: never to the
+//! canvas, never into the data engine, never parsed (`docs/PANES.md`, "What it
 //! inherits"). The last message on a channel is `{"exit": <code or null>}`, sent after
 //! the last byte, so the page can tell a terminal that ended from one that is quiet.
 //!
@@ -1415,7 +1415,7 @@ mod tests {
             }
         }
         assert!(
-            found.len() >= 3,
+            found.len() >= 2,
             "only {} capabilities were found",
             found.len()
         );
@@ -1461,8 +1461,7 @@ mod tests {
             );
             assert!(
                 capability.get("remote").is_none(),
-                "{file} grants a pane command to a remote origin; the canvas on 127.0.0.1 is \
-                 a remote origin"
+                "{file} grants a pane command to a remote origin"
             );
             let webviews: Vec<&str> = capability["webviews"]
                 .as_array()
@@ -1487,16 +1486,7 @@ mod tests {
     #[test]
     fn each_page_holds_exactly_the_permissions_it_uses() {
         let listen = ["core:event:allow-listen", "core:event:allow-unlisten"];
-        let expected: [(&str, Vec<String>); 3] = [
-            (
-                "default",
-                listen
-                    .iter()
-                    .copied()
-                    .chain(["allow-boot-state", "allow-open-download-page"])
-                    .map(str::to_owned)
-                    .collect(),
-            ),
+        let expected: [(&str, Vec<String>); 2] = [
             (
                 "canvas",
                 listen
@@ -1509,8 +1499,12 @@ mod tests {
                         "allow-set-autostart",
                         "allow-get-task-text-off",
                         "allow-set-task-text-off",
-                        "allow-get-remotes",
-                        "allow-set-remotes",
+                        "allow-open-link",
+                        "allow-state-subscribe",
+                        "allow-state-next",
+                        "allow-history-list",
+                        "allow-history-ids",
+                        "allow-history-open",
                         "allow-get-panes",
                         "allow-set-panes",
                         "allow-set-tabs",
@@ -1548,16 +1542,23 @@ mod tests {
                 "{file}"
             );
         }
-        let canvas = &found
-            .iter()
-            .find(|(_, c)| c["identifier"] == "canvas")
-            .expect("canvas")
-            .1;
-        assert_eq!(
-            canvas["remote"]["urls"],
-            serde_json::json!(["http://127.0.0.1:*"]),
-            "the loopback address only: localhost is never where the canvas is shown"
-        );
+        // Since the data engine moved in, every page is the application's own: no capability
+        // reaches a remote origin, and each names exactly one webview.
+        for (file, capability) in &found {
+            assert!(
+                capability.get("remote").is_none(),
+                "{file} reaches a remote origin"
+            );
+            assert!(
+                capability.get("windows").is_none(),
+                "{file} grants by window"
+            );
+            assert_eq!(
+                capability["webviews"].as_array().map(Vec::len),
+                Some(1),
+                "{file} names one webview"
+            );
+        }
     }
 
     #[test]

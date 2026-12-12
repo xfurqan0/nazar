@@ -2196,7 +2196,7 @@ dependencies = [
 name = "nazar-desktop"
 version = "0.2.0"
 dependencies = [
- "libc",
+ "nazar-core",
  "nazar-shell",
  "portable-pty",
  "serde",

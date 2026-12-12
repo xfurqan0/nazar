@@ -33,6 +33,10 @@ use serde_json::{Map, Value};
 /// Settings version written by this build.
 pub const SCHEMA_VERSION: u32 = 1;
 
+/// Keys an older build wrote that this one reads past and drops: `port` (the loopback port
+/// the Node child served the canvas on, N-WP9) and `remotes` (the ssh aliases, N-WP17a).
+pub const RETIRED_KEYS: [&str; 2] = ["port", "remotes"];
+
 /// Environment variable that moves the settings directory somewhere else.
 pub const NAZAR_HOME_VAR: &str = "NAZAR_HOME";
 
@@ -52,55 +56,13 @@ pub struct Config {
     #[serde(default)]
     pub autostart: bool,
 
-    /// The loopback port the canvas was last served on (N-WP9).
-    ///
-    /// **Why this is stored at all.** The canvas keeps the user's workspace in the
-    /// browser's `localStorage`: the arrangement (`nazar.layout.v1`), the tabs and
-    /// projects (`nazar.tabs.v1`), the sticky notes (`nazar.notes.v1`), the card names
-    /// (`nazar.names.v1`), the frame colours (`nazar.colours.v1`) and whether the usage
-    /// panel is open (`nazar.usage.v1`). `localStorage` is keyed by **origin, and an
-    /// origin includes the port** — so a shell that asked the operating system for a
-    /// fresh ephemeral port on every launch was giving the webview a new origin on every
-    /// launch, and the application forgot all six every time it started. Browser mode
-    /// never had the bug, because `nazar` binds the fixed 4676 by default.
-    ///
-    /// **Why not simply use a fixed default here too.** Because the shell is not the only
-    /// Nazar on the machine. `nazar --port` defaults to 4676, and a person running
-    /// `npx @xfurqan0/nazar` in a terminal — which is the documented first line of the
-    /// README and the way most people will ever meet this program — takes it. A shell
-    /// hard-coded to the same number would fail to start whenever the browser copy was
-    /// already running, and, worse, a shell that *bound it first* would make the terminal
-    /// copy fail instead. An ephemeral port chosen once and then remembered has neither
-    /// problem: it collides with nothing, and it is stable across launches, which is the
-    /// only property `localStorage` cares about.
-    ///
-    /// **What a change of port costs the user, exactly once.** The workspace above is
-    /// per-origin and is not migrated: if this number changes — the port was taken by
-    /// something else while Nazar was closed, or the file was deleted — the canvas comes
-    /// up with the default layout, no tabs, no notes and no card names. Nothing is
-    /// destroyed; the old origin's store is still in the webview's profile and would
-    /// reappear if that port were ever chosen again. It is a one-time loss of an
-    /// arrangement, which is why the port is only abandoned when it genuinely cannot be
-    /// used, and never merely because it is *busy*: a busy port serving a healthy Nazar
-    /// of this same version is reused as a running server rather than replaced.
-    ///
-    /// Absent on a machine that has never started the shell, and written the first time
-    /// the canvas comes up. `null` and a nonsensical value both read as absent.
-    #[serde(
-        default,
-        deserialize_with = "lenient_port",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub port: Option<u16>,
-
     /// N-WP15a: whether the canvas may show the task text at all.
     ///
-    /// `"on"` — the default and the absent value — means *the browser decides*, and every
-    /// browser decides "no" until somebody moves the switch in the settings panel. `"off"`
-    /// is recording mode: the shell starts its child server with `--no-task-text`, so no
-    /// browser talking to it can be shown a task line whatever its own switch says, and
-    /// the readers in `@nazar/core` never take prose out of a transcript in the first
-    /// place.
+    /// `"on"` — the default and the absent value — means *the canvas decides*, and the
+    /// canvas decides "no" until somebody moves the switch in the settings panel. `"off"`
+    /// is recording mode: the data engine is started without task text, so the readers
+    /// never take prose out of a transcript in the first place and no page can be shown a
+    /// task line whatever its own switch says.
     ///
     /// **Why a string and not a `bool`.** Two reasons, and the second is the one that
     /// decided it. A boolean called `taskText` would have to be `false` for "off", and
@@ -109,32 +71,16 @@ pub struct Config {
     /// mode and quietly turn the feature off for a user who never asked. And the setting
     /// genuinely has room to grow a third state later ("on, and remember it per project",
     /// say) that a boolean would have to be replaced to express. An unrecognised value
-    /// reads as the default, for the same reason [`lenient_port`] exists: one strange
+    /// reads as the default, for the same reason [`lenient_panes`] exists: one strange
     /// setting must not cost the user their autostart choice as well.
     #[serde(default = "default_task_text")]
     pub task_text: String,
-
-    /// N-WP17a: the `~/.ssh/config` aliases the canvas also reads.
-    ///
-    /// Empty — the default and the absent value — is a machine that watches itself and
-    /// nothing else, which is every machine until somebody types a host into the settings
-    /// panel. Each entry becomes one `ssh <alias> -- nazar --agent --hermes` started by
-    /// the child server; the shell's whole part in it is writing this list down and
-    /// handing it over as `--remote a,b`.
-    ///
-    /// A `Vec<String>` rather than one comma-joined string, because this is a list and a
-    /// file that says so needs no parser to be read by a person. It is still validated on
-    /// the way out: [`Config::remotes`] drops anything that is not an alias, so a
-    /// hand-edited `"root@box"` or `"-oProxyCommand=…"` costs that entry and not the
-    /// user's autostart choice — the same trade [`lenient_port`] makes.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub remotes: Vec<String>,
 
     /// N-WP26: the terminals module's three switches and its view.
     ///
     /// Absent — every machine until somebody turns the module on — is the defaults: off,
     /// an empty shell in every terminal, and the two side by side for when it is turned on.
-    /// Read tolerantly, as [`lenient_port`] reads the port: a value this build does not
+    /// Read tolerantly: a value this build does not
     /// know reads as the default for that one field and costs nothing else, and an object
     /// key it does not know is kept for the build that wrote it.
     #[serde(
@@ -174,32 +120,10 @@ pub struct Config {
     pub extra: Map<String, Value>,
 }
 
-/// Longest alias this shell will store. Aliases are names, not sentences.
-const MAX_ALIAS: usize = 64;
-
-/// The same shape `packages/server/src/remote.ts` accepts, written twice on purpose.
-///
-/// The two are in different languages and neither can call the other, so the rule lives
-/// in both — and both are narrow enough that "the same shape" is checkable by reading
-/// them: begins with a letter or a digit, then letters, digits, `.`, `_` and `-`.
-fn is_alias(value: &str) -> bool {
-    if value.is_empty() || value.len() > MAX_ALIAS {
-        return false;
-    }
-    let mut chars = value.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    if !first.is_ascii_alphanumeric() {
-        return false;
-    }
-    chars.all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-')
-}
-
-/// The value that means "the browser decides", which is what an absent key means.
+/// The value that means "the canvas decides", which is what an absent key means.
 pub const TASK_TEXT_ON: &str = "on";
 
-/// The value that means recording mode: the child server gets `--no-task-text`.
+/// The value that means recording mode: the engine's readers never read task text.
 pub const TASK_TEXT_OFF: &str = "off";
 
 fn default_task_text() -> String {
@@ -208,29 +132,6 @@ fn default_task_text() -> String {
 
 const fn default_schema_version() -> u32 {
     SCHEMA_VERSION
-}
-
-/// Read the port without letting a bad value take the rest of the document with it.
-///
-/// The derived implementation refuses the whole file when one field does not fit its
-/// type, and `Config::load` turns a refusal into the defaults — so a hand-edited `"port":
-/// "4676"` would silently throw away the user's autostart choice as well. That trade is
-/// wrong for a setting the application chose for itself: an unusable port costs one
-/// arrangement, and it should cost nothing else. `null`, a string, a negative number and
-/// anything past 65535 all read as "no port stored", which is the state a fresh machine
-/// is in and which the caller already knows how to answer.
-fn lenient_port<'de, D>(deserializer: D) -> Result<Option<u16>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let raw = Option::<Value>::deserialize(deserializer)?;
-    Ok(raw
-        .as_ref()
-        .and_then(Value::as_u64)
-        .and_then(|number| u16::try_from(number).ok())
-        // Port 0 means "ask the operating system", which is not something that can be
-        // stored: the number it hands back is different every time.
-        .filter(|port| *port > 0))
 }
 
 /// N-WP26: `desktop.json`'s `panes` object.
@@ -328,9 +229,7 @@ impl Default for Config {
         Config {
             schema_version: SCHEMA_VERSION,
             autostart: false,
-            port: None,
             task_text: default_task_text(),
-            remotes: Vec::new(),
             panes: PanesSettings::default(),
             panes_arrangement: Stored::new(),
             extra: Map::new(),
@@ -393,7 +292,14 @@ impl Config {
     /// Read one file. Separated from [`Config::load`] so a test can name its own path.
     pub fn read(path: &std::path::Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
-        serde_json::from_str(&text).map_err(|error| error.to_string())
+        let mut config: Config = serde_json::from_str(&text).map_err(|error| error.to_string())?;
+        // Written by a build that served the canvas from a Node child: the port it was
+        // served on, and the ssh aliases it read. Both features are gone; the keys are read
+        // without complaint and not written back.
+        for gone in RETIRED_KEYS {
+            config.extra.remove(gone);
+        }
+        Ok(config)
     }
 
     /// N-WP15a: may the canvas ask for task text on this machine?
@@ -416,50 +322,6 @@ impl Config {
             return Ok(false);
         }
         self.task_text = wanted.to_owned();
-        self.save()?;
-        Ok(true)
-    }
-
-    /// N-WP17a: the aliases worth handing to `ssh`, in the order they were typed.
-    ///
-    /// An alias is a name in `~/.ssh/config` and nothing else: no `user@host`, no path,
-    /// nothing beginning with a dash, nothing with a space in it. The server refuses the
-    /// same shapes on its own command line, and this is the shell refusing them before
-    /// they get there — a list that reached `ssh` with an option in it would be a
-    /// settings file that could open a connection nobody asked for.
-    #[must_use]
-    pub fn remotes(&self) -> Vec<String> {
-        let mut seen = Vec::new();
-        for alias in &self.remotes {
-            let alias = alias.trim();
-            if is_alias(alias) && !seen.iter().any(|kept: &String| kept == alias) {
-                seen.push(alias.to_owned());
-            }
-        }
-        seen
-    }
-
-    /// Replace the list. Returns whether anything was written.
-    pub fn set_remotes(&mut self, aliases: &[String]) -> Result<bool, String> {
-        let wanted: Vec<String> = {
-            let mut kept: Vec<String> = Vec::new();
-            for alias in aliases {
-                let alias = alias.trim();
-                if !is_alias(alias) {
-                    return Err(format!(
-                        "\"{alias}\" is not an ssh alias. Put the host in ~/.ssh/config and name it here."
-                    ));
-                }
-                if !kept.iter().any(|one| one == alias) {
-                    kept.push(alias.to_owned());
-                }
-            }
-            kept
-        };
-        if self.remotes == wanted {
-            return Ok(false);
-        }
-        self.remotes = wanted;
         self.save()?;
         Ok(true)
     }
@@ -489,20 +351,6 @@ impl Config {
         if !change(&mut self.panes_arrangement) {
             return Ok(false);
         }
-        self.save()?;
-        Ok(true)
-    }
-
-    /// Record the port the canvas is being served on, if it is not already recorded.
-    ///
-    /// Returns whether anything was written. A launch that reused the stored port writes
-    /// nothing at all, which is the ordinary case and keeps the file's modification time
-    /// meaning "the user changed a setting" rather than "the application started".
-    pub fn remember_port(&mut self, port: u16) -> Result<bool, String> {
-        if self.port == Some(port) {
-            return Ok(false);
-        }
-        self.port = Some(port);
         self.save()?;
         Ok(true)
     }
@@ -633,107 +481,35 @@ mod tests {
         assert!(leftovers.is_empty(), "left behind {leftovers:?}");
     }
 
-    /* ---- N-WP9: the port -------------------------------------------- */
+    /* ---- the keys an older build wrote --------------------------------- */
 
     #[test]
-    fn a_machine_that_has_never_started_the_shell_has_no_port_and_writes_none() {
-        let scratch = Scratch::new("port-absent");
-        let config = Config::default();
-        assert_eq!(
-            config.port, None,
-            "nothing is chosen before the first launch"
-        );
-
-        config.write(&scratch.file()).expect("written");
-        let text = std::fs::read_to_string(scratch.file()).expect("re-read");
-        assert!(
-            !text.contains("port"),
-            "an absent port is an absent key, not a null: {text}"
-        );
-
-        let read = Config::read(&scratch.file()).expect("read back");
-        assert_eq!(read.port, None);
-    }
-
-    #[test]
-    fn the_port_survives_a_round_trip_because_the_whole_workspace_depends_on_it() {
-        // `localStorage` is keyed by origin, and an origin includes the port. This
-        // number *is* the layout, the tabs, the notes and the card names.
-        let scratch = Scratch::new("port-round-trip");
-        let config = Config {
-            port: Some(49_732),
-            ..Config::default()
-        };
-        config.write(&scratch.file()).expect("written");
-
-        let read = Config::read(&scratch.file()).expect("read back");
-        assert_eq!(read, config);
-        assert_eq!(read.port, Some(49_732));
-    }
-
-    #[test]
-    fn a_port_and_a_key_this_build_does_not_know_survive_each_other() {
-        let scratch = Scratch::new("port-unknown-keys");
+    fn a_file_with_a_port_and_ssh_aliases_still_loads_and_drops_both() {
+        let scratch = Scratch::new("retired-keys");
         std::fs::write(
             scratch.file(),
-            r#"{"schemaVersion":1,"autostart":false,"port":49732,"somethingNewer":{"a":1}}"#,
+            r#"{"schemaVersion":1,"autostart":true,"port":49732,"taskText":"off","remotes":["box"],"somethingNewer":{"a":1}}"#,
         )
-        .expect("seeded");
-
-        let read = Config::read(&scratch.file()).expect("read");
-        assert_eq!(read.port, Some(49_732));
+        .unwrap();
+        let read = Config::read(&scratch.file()).expect("an older file loads");
+        assert!(read.autostart);
         assert!(
-            !read.extra.contains_key("port"),
-            "a key this build knows is not an unknown one"
+            !read.task_text_allowed(),
+            "the settings beside them survive"
         );
-        read.write(&scratch.file()).expect("written");
-
-        let text = std::fs::read_to_string(scratch.file()).expect("re-read");
-        assert!(text.contains("somethingNewer"), "{text}");
-        assert!(text.contains("49732"), "{text}");
-    }
-
-    #[test]
-    fn a_port_that_is_not_a_port_reads_as_no_port_rather_than_a_refusal() {
-        // A hand-edited file, or one from a build that meant something else by the key.
-        // A damaged setting must not cost the user their autostart choice as well, which
-        // is exactly what the derived implementation would have done: one bad field, and
-        // the whole document falls back to the defaults.
-        let scratch = Scratch::new("port-nonsense");
-        for body in [
-            r#"{"autostart":true,"port":null}"#,
-            r#"{"autostart":true,"port":"4676"}"#,
-            r#"{"autostart":true,"port":70000}"#,
-            r#"{"autostart":true,"port":-1}"#,
-            r#"{"autostart":true,"port":0}"#,
-        ] {
-            std::fs::write(scratch.file(), body).expect("seeded");
-            let read = Config::read(&scratch.file()).expect("the document still parses");
-            assert_eq!(read.port, None, "{body}");
-            assert!(read.autostart, "the other settings survive it: {body}");
-        }
-    }
-
-    #[test]
-    fn remembering_the_same_port_twice_writes_nothing_the_second_time() {
-        let scratch = Scratch::new("port-remember");
-        let mut config = Config::default();
-
-        // `remember_port` writes through `save`, which resolves its own path from the
-        // environment, so the test drives `write` directly and checks the decision.
-        assert_eq!(config.port, None);
-        config.port = Some(49_732);
-        config.write(&scratch.file()).expect("written");
-
-        let mut again = Config::read(&scratch.file()).expect("read back");
+        assert!(!read.extra.contains_key("port"));
+        assert!(!read.extra.contains_key("remotes"));
         assert!(
-            !again.remember_port(49_732).expect("no write needed"),
-            "a launch that reused its port changes nothing on disk"
+            read.extra.contains_key("somethingNewer"),
+            "an unknown key still survives"
         );
-        assert_eq!(again.port, Some(49_732));
+        read.write(&scratch.file()).unwrap();
+        let text = std::fs::read_to_string(scratch.file()).unwrap();
+        assert!(
+            !text.contains("port") && !text.contains("remotes"),
+            "{text}"
+        );
     }
-
-    /* ---- N-WP15a: recording mode ------------------------------------ */
 
     #[test]
     fn a_fresh_machine_leaves_the_task_text_setting_to_the_browser() {
@@ -783,94 +559,12 @@ mod tests {
         assert!(config.task_text_allowed());
         // `set_task_text_allowed` writes through `save`, which resolves its own
         // path from the environment, so the no-op branch is what is asserted
-        // here — the same shape as `remember_port` above.
+        // here.
         assert!(
             !config.set_task_text_allowed(true).expect("no write needed"),
             "a switch moved to where it already was changes nothing on disk"
         );
     }
-
-    /* ---- N-WP17a: the remote hosts ---------------------------------- */
-
-    #[test]
-    fn a_fresh_machine_watches_itself_and_nothing_else() {
-        let config = Config::default();
-        assert!(config.remotes().is_empty());
-        // And an empty list is not written, so a file this shell has touched still
-        // reads as one that never had the key.
-        let json = serde_json::to_string(&config).expect("serialised");
-        assert!(!json.contains("remotes"), "{json}");
-    }
-
-    #[test]
-    fn only_an_alias_survives_the_read() {
-        let scratch = Scratch::new("remotes-read");
-        std::fs::write(
-            scratch.file(),
-            r#"{"schemaVersion":1,"autostart":true,"remotes":["box"," build-box ","root@box","-oProxyCommand=x","../etc/hosts","box"]}"#,
-        )
-        .expect("seeded");
-        let read = Config::read(&scratch.file()).expect("read");
-        assert_eq!(
-            read.remotes(),
-            vec!["box".to_owned(), "build-box".to_owned()],
-            "a login, an option and a path are dropped; the same host twice is one"
-        );
-        assert!(
-            read.autostart,
-            "one bad entry does not cost the other settings"
-        );
-    }
-
-    #[test]
-    fn setting_a_host_that_is_not_an_alias_is_refused_with_a_sentence() {
-        let mut config = Config::default();
-        for bad in [
-            "root@box",
-            "-oProxyCommand=x",
-            "../etc/hosts",
-            "box host",
-            "",
-        ] {
-            let error = config
-                .set_remotes(&[bad.to_owned()])
-                .expect_err("refused")
-                .to_string();
-            assert!(error.contains("is not an ssh alias"), "{bad}: {error}");
-        }
-        assert!(config.remotes.is_empty(), "nothing was written");
-    }
-
-    #[test]
-    fn setting_the_list_to_what_it_already_is_writes_nothing() {
-        let mut config = Config {
-            remotes: vec!["box".to_owned()],
-            ..Config::default()
-        };
-        assert!(
-            !config
-                .set_remotes(&["box".to_owned()])
-                .expect("no write needed"),
-            "a list set to what it already was changes nothing on disk"
-        );
-    }
-
-    #[test]
-    fn a_list_survives_a_round_trip() {
-        let scratch = Scratch::new("remotes-round-trip");
-        let config = Config {
-            remotes: vec!["box".to_owned(), "build-box".to_owned()],
-            ..Config::default()
-        };
-        config.write(&scratch.file()).expect("written");
-        let read = Config::read(&scratch.file()).expect("read back");
-        assert_eq!(
-            read.remotes(),
-            vec!["box".to_owned(), "build-box".to_owned()]
-        );
-    }
-
-    /* ---- N-WP26: the terminals module ------------------------------- */
 
     #[test]
     fn a_fresh_machine_has_the_terminals_off_an_empty_shell_and_writes_no_key() {

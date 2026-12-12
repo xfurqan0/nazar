@@ -16,7 +16,8 @@
 //! * **when its reader stops** — [`Credit`], once [`ACK_WINDOW`] bytes are read and not yet
 //!   parsed by the page (N-WP25);
 //! * **whether a size is one** — [`pty_size`];
-//! * **where each webview may go** — [`panes_may_navigate`] and [`canvas_may_navigate`];
+//! * **where each webview may go** — [`panes_may_navigate`] and [`canvas_may_navigate`], each
+//!   to its own page of the application and nowhere else;
 //! * and since N-WP26s, a review's findings: **how output reaches the page** —
 //!   [`output_messages`], every message small enough never to enter Tauri's shared queue;
 //!   **which page may still open a terminal** — the table's generations; **where a terminal
@@ -965,15 +966,40 @@ pub fn is_app_origin(scheme: &str, host: Option<&str>) -> bool {
     )
 }
 
-/// The panes page may only ever show the application's own pages.
+/// The panes page's path on the application's origin.
+pub const PANES_PAGE_PATH: &str = "/panes.html";
+
+/// The canvas page's path on the application's origin: the canvas built from `packages/ui`,
+/// staged into `shell/canvas/` beside the panes page.
+pub const CANVAS_PAGE_PATH: &str = "/canvas/index.html";
+
+/// Whether `url` is the application's own page at `path`, exactly: the application's
+/// origin on its default port, no credentials, that path (a query and a fragment are not
+/// part of the path, so `?demo=1` and `#history` are the same page).
+#[must_use]
+pub fn is_app_page(url: &UrlParts<'_>, path: &str) -> bool {
+    if !is_app_origin(url.scheme, url.host) {
+        return false;
+    }
+    // The application's origin has no port of its own: `tauri.localhost` with one is a
+    // name Chromium resolves to the loopback address, not the application's pages.
+    let default_port = matches!(
+        (url.scheme, url.port),
+        ("http", Some(80)) | ("https", Some(443)) | ("tauri", None)
+    );
+    default_port && !url.has_credentials && url.path == path
+}
+
+/// The panes page may only ever show itself.
 ///
 /// The terminal commands are granted to the webview labelled `panes` and to the
-/// application's origin (`capabilities/panes.json`, no `remote` block), so a remote page
-/// in that webview would already be refused every one of them. This keeps such a page from
-/// being shown there at all — belt and braces, and the braces cost one comparison.
+/// application's origin (`capabilities/panes.json`, no `remote` block), and since the canvas
+/// became the application's own page too, the canvas page is on that origin: shown in the
+/// panes webview it would hold every terminal command. So this webview may show the panes
+/// page and nothing else.
 #[must_use]
-pub fn panes_may_navigate(scheme: &str, host: Option<&str>) -> bool {
-    is_app_origin(scheme, host)
+pub fn panes_may_navigate(url: &UrlParts<'_>) -> bool {
+    is_app_page(url, PANES_PAGE_PATH)
 }
 
 /// A URL as the navigation rules read it: its parts, parsed by the caller.
@@ -991,53 +1017,17 @@ pub struct UrlParts<'a> {
     pub has_credentials: bool,
 }
 
-/// The host the canvas server listens on and the canvas is shown from. Never `localhost`:
-/// the shell navigates to the address it builds from the port, and a name is one more thing
-/// that could resolve somewhere else.
-pub const CANVAS_HOST: &str = "127.0.0.1";
-
-/// Whether `url` is the canvas's origin **exactly**: `http://127.0.0.1:<port>`, where `port`
-/// is the one the server this shell started or adopted is on now (N-WP26s). `None` — no
-/// server, or one being restarted — is no origin at all.
-#[must_use]
-pub fn is_canvas_origin(url: &UrlParts<'_>, server_port: Option<u16>) -> bool {
-    let Some(port) = server_port else {
-        return false;
-    };
-    url.scheme == "http"
-        && url.host == Some(CANVAS_HOST)
-        && url.port == Some(port)
-        && !url.has_credentials
-}
-
-/// The canvas's webview may show the boot page and the canvas the shell's own server serves,
-/// and **nothing else** (N-WP26s).
+/// The canvas's webview may show the canvas page and **nothing else** (N-WP26s).
 ///
-/// Before, it could go anywhere but the application's other pages, and the capability that
-/// gives the canvas its commands matches any port on the loopback address: another local
-/// server's page loaded in this webview would have held every canvas command — turning the
-/// module on, choosing the agent a new terminal starts, re-rooting a tab, restarting the
-/// server. The canvas has no link that navigates its own webview (its links open with
-/// `window.open`, which is not a navigation of this webview), so there is nothing to hand to
-/// the system browser instead. A path on the canvas's own origin is any path: the canvas
-/// reloads itself with a query to switch its demo mode.
-///
-/// N-WP22 measured why the application's own pages other than the boot page are refused
-/// too: a page that lands there runs with whatever this webview is granted.
+/// The canvas's commands are granted to the webview labelled `canvas`, so a page shown in it
+/// runs with them; the panes page and the application's other files are refused (a page that
+/// lands there runs with whatever this webview is granted, N-WP22), and so is the web. The
+/// canvas's two external links go through the shell's opener (`opener.rs`), never through a
+/// navigation of this webview. A query on the canvas page is the same page: the canvas
+/// reloads itself with one to switch its demo mode.
 #[must_use]
-pub fn canvas_may_navigate(url: &UrlParts<'_>, server_port: Option<u16>) -> bool {
-    if is_app_origin(url.scheme, url.host) {
-        // The application's origin has no port of its own: `tauri.localhost` with one is a
-        // name Chromium resolves to the loopback address, not the application's pages.
-        let default_port = matches!(
-            (url.scheme, url.port),
-            ("http", Some(80)) | ("https", Some(443)) | ("tauri", None)
-        );
-        return default_port
-            && !url.has_credentials
-            && matches!(url.path, "" | "/" | "/index.html");
-    }
-    is_canvas_origin(url, server_port)
+pub fn canvas_may_navigate(url: &UrlParts<'_>) -> bool {
+    is_app_page(url, CANVAS_PAGE_PATH)
 }
 
 #[cfg(test)]
@@ -1839,15 +1829,6 @@ mod tests {
         assert!(!is_app_origin("file", None));
     }
 
-    #[test]
-    fn the_panes_webview_never_leaves_the_application() {
-        assert!(panes_may_navigate("http", Some("tauri.localhost")));
-        assert!(panes_may_navigate("tauri", Some("localhost")));
-        assert!(!panes_may_navigate("http", Some("127.0.0.1")));
-        assert!(!panes_may_navigate("https", Some("example.com")));
-        assert!(!panes_may_navigate("about", None));
-    }
-
     fn url<'a>(scheme: &'a str, host: &'a str, port: Option<u16>, path: &'a str) -> UrlParts<'a> {
         UrlParts {
             scheme,
@@ -1858,47 +1839,117 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_canvas_webview_shows_the_boot_page_and_its_own_server_and_nothing_else() {
-        let server = Some(50_139);
-        // The boot page, on every platform's spelling of the application's origin.
-        assert!(canvas_may_navigate(
-            &url("http", "tauri.localhost", Some(80), "/"),
-            server
-        ));
-        assert!(canvas_may_navigate(
-            &url("https", "tauri.localhost", Some(443), "/index.html"),
-            server
-        ));
-        assert!(canvas_may_navigate(
-            &url("tauri", "localhost", None, "/"),
-            server
-        ));
-        // The canvas, at any path on its own origin.
-        assert!(canvas_may_navigate(
-            &url("http", "127.0.0.1", server, "/"),
-            server
-        ));
-        assert!(canvas_may_navigate(
-            &url("http", "127.0.0.1", server, "/index.html"),
-            server
-        ));
-
-        // N-WP26s: everything else.
-        for (what, other) in [
-            ("another port", url("http", "127.0.0.1", Some(50_140), "/")),
-            ("the default port", url("http", "127.0.0.1", Some(80), "/")),
-            ("localhost", url("http", "localhost", server, "/")),
-            ("IPv6 loopback", url("http", "[::1]", server, "/")),
-            ("https", url("https", "127.0.0.1", server, "/")),
+    /// Everything neither page may be: the web, the loopback address the old canvas server
+    /// listened on, odd schemes, credentials, a port on the application's name.
+    fn strangers() -> Vec<(&'static str, UrlParts<'static>)> {
+        vec![
             (
-                "a name ending in the address",
-                url("http", "127.0.0.1.evil", server, "/"),
+                "the old canvas server",
+                url("http", "127.0.0.1", Some(50_139), "/"),
+            ),
+            (
+                "localhost",
+                url("http", "localhost", Some(80), "/canvas/index.html"),
+            ),
+            (
+                "the app's name on a port",
+                url(
+                    "http",
+                    "tauri.localhost",
+                    Some(50_139),
+                    "/canvas/index.html",
+                ),
             ),
             (
                 "the web",
                 url("https", "github.com", Some(443), "/xfurqan0/nazar"),
             ),
+            (
+                "a name ending in the app's",
+                url(
+                    "http",
+                    "tauri.localhost.evil",
+                    Some(80),
+                    "/canvas/index.html",
+                ),
+            ),
+            (
+                "a shell asset",
+                url("http", "tauri.localhost", Some(80), "/vendor/xterm.js"),
+            ),
+            ("the root", url("http", "tauri.localhost", Some(80), "/")),
+            (
+                "the old boot page",
+                url("http", "tauri.localhost", Some(80), "/index.html"),
+            ),
+            (
+                "a canvas asset",
+                url("http", "tauri.localhost", Some(80), "/canvas/bundle.js"),
+            ),
+        ]
+    }
+
+    #[test]
+    fn the_panes_webview_shows_the_panes_page_and_nothing_else() {
+        assert!(panes_may_navigate(&url(
+            "http",
+            "tauri.localhost",
+            Some(80),
+            "/panes.html"
+        )));
+        assert!(panes_may_navigate(&url(
+            "https",
+            "tauri.localhost",
+            Some(443),
+            "/panes.html"
+        )));
+        assert!(panes_may_navigate(&url(
+            "tauri",
+            "localhost",
+            None,
+            "/panes.html"
+        )));
+        for (what, other) in strangers() {
+            assert!(!panes_may_navigate(&other), "{what}");
+        }
+        for page in [
+            url("http", "tauri.localhost", Some(80), "/canvas/index.html"),
+            url("tauri", "localhost", None, "/canvas/index.html"),
+        ] {
+            assert!(
+                !panes_may_navigate(&page),
+                "the canvas page, which holds its commands"
+            );
+        }
+    }
+
+    #[test]
+    fn the_canvas_webview_shows_the_canvas_page_and_nothing_else() {
+        // The canvas page, on every platform's spelling of the application's origin.
+        assert!(canvas_may_navigate(&url(
+            "http",
+            "tauri.localhost",
+            Some(80),
+            "/canvas/index.html"
+        )));
+        assert!(canvas_may_navigate(&url(
+            "https",
+            "tauri.localhost",
+            Some(443),
+            "/canvas/index.html"
+        )));
+        assert!(canvas_may_navigate(&url(
+            "tauri",
+            "localhost",
+            None,
+            "/canvas/index.html"
+        )));
+
+        // N-WP26s: everything else, the panes page above all.
+        for (what, other) in strangers() {
+            assert!(!canvas_may_navigate(&other), "{what}");
+        }
+        for (what, other) in [
             (
                 "the panes page",
                 url("http", "tauri.localhost", Some(80), "/panes.html"),
@@ -1907,63 +1958,24 @@ mod tests {
                 "the panes page on macOS",
                 url("tauri", "localhost", None, "/panes.html"),
             ),
-            (
-                "a shell asset",
-                url("http", "tauri.localhost", Some(80), "/vendor/xterm.js"),
-            ),
         ] {
-            assert!(!canvas_may_navigate(&other, server), "{what}");
+            assert!(!canvas_may_navigate(&other), "{what}");
         }
         for scheme in ["file", "data", "javascript", "about", "blob"] {
             let odd = UrlParts {
                 scheme,
                 host: None,
                 port: None,
-                path: "x",
+                path: "/canvas/index.html",
                 has_credentials: false,
             };
-            assert!(!canvas_may_navigate(&odd, server), "{scheme}:");
+            assert!(!canvas_may_navigate(&odd), "{scheme}:");
         }
         let with_user = UrlParts {
             has_credentials: true,
-            ..url("http", "127.0.0.1", server, "/")
+            ..url("http", "tauri.localhost", Some(80), "/canvas/index.html")
         };
-        assert!(!canvas_may_navigate(&with_user, server), "credentials");
-
-        // With no server — none yet, or one being restarted — only the boot page.
-        assert!(!canvas_may_navigate(
-            &url("http", "127.0.0.1", server, "/"),
-            None
-        ));
-        assert!(canvas_may_navigate(
-            &url("http", "tauri.localhost", Some(80), "/"),
-            None
-        ));
-    }
-
-    #[test]
-    fn the_canvas_origin_is_exact() {
-        let server = Some(4242);
-        assert!(is_canvas_origin(
-            &url("http", "127.0.0.1", server, "/x"),
-            server
-        ));
-        assert!(!is_canvas_origin(
-            &url("http", "127.0.0.1", Some(4243), "/"),
-            server
-        ));
-        assert!(!is_canvas_origin(
-            &url("http", "localhost", server, "/"),
-            server
-        ));
-        assert!(!is_canvas_origin(
-            &url("http", "tauri.localhost", Some(80), "/"),
-            server
-        ));
-        assert!(!is_canvas_origin(
-            &url("http", "127.0.0.1", server, "/"),
-            None
-        ));
+        assert!(!canvas_may_navigate(&with_user), "credentials");
     }
 
     /* ---- output messages (N-WP26s) ------------------------------------ */

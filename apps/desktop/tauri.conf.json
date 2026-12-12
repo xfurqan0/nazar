@@ -28,7 +28,7 @@
     "security": {
       "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; font-src 'self'; frame-ancestors 'none'",
       "dangerousDisableAssetCspModification": ["style-src"],
-      "capabilities": ["default", "canvas", "panes"]
+      "capabilities": ["canvas", "panes"]
     }
   },
   "bundle": {
@@ -46,8 +46,7 @@
     "licenseFile": "../../LICENSE",
     "category": "DeveloperTool",
     "shortDescription": "A watchful eye on your Claude Code agents, in a window and in the tray.",
-    "longDescription": "The desktop face of Nazar. It starts the same local server npx runs, draws the canvas in its own window, sits in the tray, and jumps from a session card to the terminal running that session. Needs Node 22+, which Claude Code needs too.",
-    "resources": ["resources/server"],
+    "longDescription": "Nazar watches your Claude Code and Codex sessions and their subagents on one canvas, in its own window and in the tray, and jumps from a session card to the terminal running that session. It reads the agents' own session files and installs nothing into them.",
     "macOS": {
       "minimumSystemVersion": "12.0",
       "signingIdentity": "-"

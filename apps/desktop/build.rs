@@ -1,63 +1,59 @@
 //! Generates the Tauri context: config, capability schemas and the Windows manifest.
 //!
-//! **The command list is not decoration.** Commands an application defines itself are
-//! reachable from its own pages without ceremony, and that is why most Tauri projects
-//! never write this. The canvas is not one of its own pages: it is served over http by
-//! the child server, so it is a *remote* origin, and a remote origin reaches nothing that
-//! the access-control list has not been told about. Declaring the commands here is what
-//! generates the `allow-…` permissions that `capabilities/canvas.json` then grants.
+//! **The command list is not decoration.** Declaring the commands here is what generates
+//! the `allow-…` permissions the capability files grant, one at a time, by webview label:
+//! `capabilities/canvas.json` the canvas's, `capabilities/panes.json` the terminals'. The
+//! list is exactly the commands `invoke_handler!` registers.
 //!
-//! Without it the canvas loads, `window.__TAURI__` is present, the sidebar's desktop
-//! group appears — and every call comes back `"shell_info not allowed. Plugin not
-//! found"`. Everything looks wired and nothing works.
-//!
-//! The list is exactly the commands `invoke_handler!` registers, and the three capability
-//! files split it by which page may call what.
-//!
-//! **N-WP24 adds a second precondition.** The panes page loads xterm.js from
-//! `shell/vendor/`, which `node scripts/build-desktop.mjs --stage` copies out of
-//! `node_modules` and which is not in the repository — the same arrangement as
-//! `resources/server`, and checked here for the same reason: a build without it compiles,
-//! starts, and shows an empty pane, which is a failure with no error in it. Since N-WP25
-//! the same step copies the WebGL addon and bundles the grid page itself
-//! (`packages/panes/web/` into `vendor/panes.js`), and all of them are checked.
+//! **Two pages must be staged first**, by `node scripts/build-desktop.mjs --stage`, and are
+//! not in the repository: the canvas, built from `packages/ui` into `shell/canvas/`, and the
+//! panes page's xterm.js, its WebGL addon and the grid page bundled from `packages/panes`
+//! into `shell/vendor/`. They are checked here because a build without them compiles,
+//! starts, and shows an empty window, which is a failure with no error in it.
 
 fn main() {
     for file in [
-        "xterm.js",
-        "xterm.css",
-        "addon-webgl.js",
+        "vendor/xterm.js",
+        "vendor/xterm.css",
+        "vendor/addon-webgl.js",
         // N-WP25: the grid page, bundled from packages/panes/web/.
-        "panes.js",
+        "vendor/panes.js",
+        // The canvas, built from packages/ui.
+        "canvas/index.html",
+        "canvas/bundle.js",
+        "canvas/styles.css",
     ] {
-        let path = std::path::Path::new("shell").join("vendor").join(file);
+        let path = std::path::Path::new("shell").join(file);
         println!("cargo:rerun-if-changed={}", path.display());
         assert!(
             path.is_file(),
-            "{} is missing: run `node scripts/build-desktop.mjs --stage` first (it copies \
-             xterm.js out of node_modules and bundles the grid page for the panes page)",
+            "{} is missing: run `node scripts/build-desktop.mjs --stage` first (it builds the \
+             canvas into shell/canvas/, copies xterm.js out of node_modules and bundles the \
+             grid page for the panes page)",
             path.display()
         );
     }
 
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
-            // The boot page's, on the application's own origin.
-            "boot_state",
-            "open_download_page",
-            // The canvas's, over the loopback address.
+            // The canvas's, in the webview labelled `canvas` only.
             "shell_info",
             "jump_to_session",
             "get_autostart",
             "set_autostart",
-            // N-WP15a: recording mode, which the settings panel reads and writes.
+            // N-WP15a: recording mode, which the settings panel reads and writes; writing it
+            // restarts the data engine.
             "get_task_text_off",
             "set_task_text_off",
-            // N-WP17a: the ssh aliases the canvas is also reading. Same panel,
-            // same shape, and the same blast radius as recording mode — writing
-            // either one restarts the child server.
-            "get_remotes",
-            "set_remotes",
+            // One of the two links the page shows, by name (`opener.rs`).
+            "open_link",
+            // The data engine's answers, which replaced the old server's event stream and
+            // history routes (`data.rs`).
+            "state_subscribe",
+            "state_next",
+            "history_list",
+            "history_ids",
+            "history_open",
             // N-WP26: the terminals module's three switches and its view, and the canvas's
             // tabs with the active one — data only. None of the three opens, feeds or reads
             // a terminal; the canvas can change what a terminal the person opens will start
