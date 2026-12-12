@@ -70,6 +70,15 @@ pub const AGENTS_COMMAND_VAR: &str = "NAZAR_ACCEPTANCE_AGENTS_COMMAND";
 /// latency the watch accelerator buys. A release build never reads it.
 pub const NO_WATCH_VAR: &str = "NAZAR_ACCEPTANCE_NO_WATCH";
 
+/// Debug builds only: `1` lets the canvas's task-text choice through without the machine's
+/// switch, so the acceptance can show that with the switch off the *readers* hold no task
+/// text — rather than the wire merely leaving it out. A release build never reads it.
+pub const UNMASK_TASK_VAR: &str = "NAZAR_ACCEPTANCE_UNMASK_TASK";
+
+fn unmasked() -> bool {
+    cfg!(debug_assertions) && std::env::var_os(UNMASK_TASK_VAR).is_some_and(|v| v == "1")
+}
+
 /// What the canvas reads, shared by the engine's thread and the commands.
 #[derive(Default)]
 struct Feed {
@@ -203,7 +212,7 @@ impl Data {
     /// The wire options for one request: the canvas's choice under the machine's switch.
     fn options(feed: &Feed, task: bool) -> WireOptions {
         WireOptions {
-            task: task && feed.task_text,
+            task: task && (feed.task_text || unmasked()),
             redact: RedactOptions {
                 home: Some(feed.home.clone()),
                 ..RedactOptions::default()
