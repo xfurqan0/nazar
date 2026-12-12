@@ -40,8 +40,8 @@ jobs:
       - name: Install
         run: npm ci
 
-      # Build first: the type-check and the tests both resolve @nazar/core
-      # through the workspace link, which points at its build output.
+      # Build first: the canvas's tests read its build output, and the type-check
+      # resolves the workspace packages through their build output too.
       - name: Build
         run: npm run build
 
@@ -51,43 +51,8 @@ jobs:
       - name: Test
         run: npm test
 
-  # The "fresh machine" acceptance from docs/PROJECT.md WP6, on all three
-  # platforms: pack the tarball, install it into an empty directory with a cold
-  # npm cache, drive the installed binary through --version, --help, npx and
-  # doctor, then start it on a free port and read /api/state. It publishes
-  # nothing and touches nothing under ~/.claude.
-  pack:
-    name: pack smoke / ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: npm
-
-      - name: Install
-        run: npm ci
-
-      # A cold cache is the point: the smoke has to prove the tarball carries
-      # everything it needs, not that this runner kept a copy of something.
-      - name: Clean the npm cache
-        run: npm cache clean --force
-
-      # `npm run smoke` packs (prepack builds first), installs and runs.
-      - name: Pack, install and run
-        run: npm run smoke
-
-  # WP8. The pure half of the desktop shell — the Node version check, the parent-chain
-  # walk and the window ranking — has no Tauri in it and no platform API, so it compiles
+  # WP8. The pure half of the desktop shell — the parent-chain walk, the window ranking,
+  # the terminals' and the views' rules — has no Tauri in it and no platform API, so it compiles
   # and tests on all three systems from the first commit. That is what makes the macOS and
   # Linux ports of the jump ladder a step rather than a rewrite, and it is checked now
   # rather than on the day somebody attempts one.
@@ -121,10 +86,15 @@ jobs:
         run: cargo test -p nazar-shell
 
       # The Rust data engine (`crates/nazar-core`) is Tauri-free for the same reason, and
-      # its liveness probe and transcript identity are the two places where Windows, Linux
-      # and macOS take different code paths, so it runs here on all four.
+      # its liveness probe, its transcript identity and its watch accelerator are the
+      # places where Windows, Linux and macOS take different code paths, so it runs here on
+      # all four — with the `watch` feature the application turns on (inotify, FSEvents,
+      # ReadDirectoryChangesW) and without it, as the poll-only crate.
       - name: Test the data engine
         run: cargo test -p nazar-core
+
+      - name: Test the data engine with its watch accelerator
+        run: cargo test -p nazar-core --features watch
 
   # The gate for the shell itself. Everything that decides whether a change is correct
   # lives here, and none of it needs the bundler: risk R1 in nazar-tray's plan, which
@@ -156,15 +126,14 @@ jobs:
       - name: Install
         run: npm ci
 
-      # `bundle.resources` names `resources/server`, and `tauri-build` checks that the
-      # path exists while the crate *compiles* — so the package has to be built and staged
+      # The application's two pages are embedded while the crate *compiles*
+      # (`frontendDist` is `apps/desktop/shell/`), so they have to be built and staged
       # before clippy or cargo test can expand `generate_context!`, not merely before the
-      # bundler runs. N-WP24: the same step copies xterm.js out of `node_modules` into
-      # `apps/desktop/shell/vendor/` for the panes page — since N-WP25 its WebGL addon too,
-      # and the grid page itself, bundled from `packages/panes/web/` — and `build.rs`
-      # refuses to compile without them, so every job that builds the shell gets them from
-      # this one step.
-      - name: Build and stage the package
+      # bundler runs: the canvas, built from `packages/ui` into `shell/canvas/`, and for the
+      # panes page xterm.js and its WebGL addon out of `node_modules` and the grid page
+      # bundled from `packages/panes/web/` into `shell/vendor/`. `build.rs` refuses to
+      # compile without them, so every job that builds the shell gets them from this step.
+      - name: Build and stage the pages
         run: node scripts/build-desktop.mjs --stage
 
       - name: Check dependency licences
@@ -256,7 +225,7 @@ jobs:
       - name: Install
         run: npm ci
 
-      - name: Build and stage the package
+      - name: Build and stage the pages
         run: node scripts/build-desktop.mjs --stage
 
       - name: Check formatting
@@ -278,8 +247,8 @@ jobs:
         run: cargo build -p nazar-desktop
 
       # N-WP-L7. The shell's Linux-only behaviour had no test job anywhere: the suite runs
-      # on `windows-latest`, where the process group, `PR_SET_PDEATHSIG` and the display
-      # server the canvas is told about are all compiled out. Tests written on a Fedora
+      # on `windows-latest`, where the display server the canvas is told about is compiled
+      # out. Tests written on a Fedora
       # laptop for N-WP-L2 and N-WP-L7 were therefore run by nobody but their author,
       # which is the same hole this job was made to close one lint earlier.
       #
@@ -296,10 +265,9 @@ jobs:
   # *gate*, and half of what it runs — `cargo fmt`, `cargo clippy --workspace` — has no
   # architecture in it: there is not a single `cfg(target_arch)` in this tree, so a second
   # clippy would buy nothing and cost every push the minutes it takes. What an arm64
-  # runner buys is the two things a check cannot fake: a link against another ABI's GTK,
-  # WebKit and AppIndicator, and the `libc` calls in `server.rs` — process groups,
-  # `PR_SET_PDEATHSIG`, the signal numbers — running on the architecture whose constants
-  # they were compiled against.
+  # runner buys is the thing a check cannot fake: a link against another ABI's GTK, WebKit
+  # and AppIndicator, and the data engine's `libc` liveness probe running on the
+  # architecture whose constants it was compiled against.
   #
   # **Why `ubuntu-24.04-arm` and not `-22.04-arm`**, when the bundle below insists on the
   # older image: this job answers whether the code is right and ships nothing, and only a
@@ -348,7 +316,7 @@ jobs:
       - name: Install
         run: npm ci
 
-      - name: Build and stage the package
+      - name: Build and stage the pages
         run: node scripts/build-desktop.mjs --stage
 
       - name: Build the shell
@@ -538,7 +506,7 @@ jobs:
         run: npm ci
 
       # Separate from the bundler step, and `--skip-npm-build` below because of it: when
-      # this fails it is the package that is broken, not the platform, and a job summary
+      # this fails it is the pages that are broken, not the platform, and a job summary
       # that says which of the two it was is worth one extra line here.
       - name: Build
         run: npm run build
