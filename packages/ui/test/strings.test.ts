@@ -140,7 +140,7 @@ test('the page markup carries no words either', () => {
   for (const match of body.matchAll(/>([^<>]+)</g)) {
     const text = match[1]!.trim();
     if (text.length === 0) continue;
-    if (['Nazar', 'nazar doctor', 'Enter', 'claude', '⋯'].includes(text)) continue;
+    if (['Nazar', 'Enter', 'claude', '⋯'].includes(text)) continue;
     if (/^[\w.-]+\.[a-z]{2,}\//.test(text)) continue;
     if (looksVisible(text)) words.push(text);
   }
