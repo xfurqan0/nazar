@@ -236,7 +236,7 @@
   "settings.quietFrom": "from",
   "settings.quietTo": "to",
   "settings.recording": "recording mode: never read task text",
-  "settings.recordingNote": "switches task text off for this machine rather than for this browser: Nazar restarts its reader with --no-task-text, so no transcript text is read at all. This is the one to use while recording or sharing a screen.",
+  "settings.recordingNote": "switches task text off for this machine rather than for this browser: Nazar restarts its data engine with task text off, so no transcript text is read at all. This is the one to use while recording or sharing a screen.",
   "settings.reset": "reset",
   "settings.resetAll": "reset to theme",
   "settings.resetAllCount": "reset to theme ({count} changed)",
