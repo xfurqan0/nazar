@@ -1197,12 +1197,9 @@ mod platform {
                 }
             }
 
-            assert!(
-                outcome.candidates >= live.windows.len(),
-                "{} tab-host windows should publish at least one tab each, saw {}",
-                live.windows.len(),
-                outcome.candidates
-            );
+            // What does not depend on which windows the machine has open: every answer says
+            // why it is the answer, and with no key to match, one tab is the session's by
+            // elimination and more than one is nobody's.
             assert!(
                 outcome.reason.is_some(),
                 "every answer says why it is the answer"
@@ -1219,6 +1216,27 @@ mod platform {
                 );
                 assert_eq!(outcome.unclaimed, outcome.candidates, "nobody claimed any");
             }
+
+            // And the claim in the name, only on a desktop that held still while it was
+            // measured: a terminal window opened, closed or still drawing its first tab while
+            // the scan ran is the machine moving, not the reader failing. A window may also
+            // publish no tab at all (one being created, a hidden quake window), so the claim
+            // is that the scan reads *some* tab, not one per window.
+            let handles = |windows: &[(isize, usize)]| {
+                let mut list: Vec<isize> = windows.iter().map(|window| window.0).collect();
+                list.sort_unstable();
+                list
+            };
+            let after = live_environment().map(|again| handles(&again.windows));
+            if after != Some(handles(&live.windows)) {
+                eprintln!("skipped the count: the tab-host windows changed while they were read");
+                return;
+            }
+            assert!(
+                outcome.candidates >= 1,
+                "{} tab-host windows held still and no tab was read from any of them",
+                live.windows.len()
+            );
         }
 
         #[test]
@@ -1412,9 +1430,8 @@ mod platform {
 
         /// Console hosts and shells, which come and go on their own all the time.
         ///
-        /// Windows allocates a `conhost.exe` for every `CREATE_NO_WINDOW` child, and
-        /// `node.rs`'s own tests run `node --version` and `nazar doctor` with that flag
-        /// on a parallel thread — so a `conhost.exe` appearing between two snapshots
+        /// Windows allocates a `conhost.exe` for every `CREATE_NO_WINDOW` child, and other
+        /// tests in this binary start such children on parallel threads — so a `conhost.exe` appearing between two snapshots
         /// is the test harness, not the jump. One of these counts only when **this
         /// process is its parent**, which is where `Command`, `CreateProcessW` and
         /// `ShellExecute` all put a process started from here.
