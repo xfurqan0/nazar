@@ -28,6 +28,10 @@
 //! | [`json`] | — | `JSON.parse`-compatible parsing |
 //! | [`js`] | — | JavaScript string and number semantics |
 //!
+//! And on top of the readers: [`state`] (the join, `state.ts`), [`engine`] (every reader on
+//! its poller and the join on its thread, what the Node server's `cli.ts` started), and, with
+//! the `watch` feature, `watch` (the accelerator over the `notify` crate).
+//!
 //! # Conventions every module follows
 //!
 //! These bind the modules lanes A and B add (`PORTING.md` lists them by name) as much as
@@ -131,7 +135,10 @@ pub mod project_settings;
 pub mod quota;
 pub mod statusline_captures;
 // The last lane: the join, and the engine that runs every reader behind it.
+pub mod engine;
 pub mod state;
+#[cfg(feature = "watch")]
+pub mod watch;
 
 /// The version every part of Nazar reports, from the workspace manifest.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

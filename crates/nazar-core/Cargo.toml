@@ -19,6 +19,10 @@ default = []
 # from a closed field list (`PORTING.md`), never by deserialising a source file into a
 # model type, and a derive that is not compiled in cannot be reached for by mistake.
 deserialize = []
+# The watch accelerator (`watch`): changes reach the canvas in about 100 ms instead of the
+# 2 s poll floor. The desktop shell turns it on; without it the crate is poll-only and links
+# no watcher.
+watch = ["dep:notify"]
 
 # Every one of these is already in the workspace's dependency graph (Cargo.lock), so
 # `cargo deny` and `scripts/check-licenses.mjs` have nothing new to say about them.
@@ -39,6 +43,11 @@ serde_json = { version = "1", features = ["raw_value", "float_roundtrip", "prese
 # (`limits_file::js_entries`). The desktop shell already turns the feature on, so the
 # workspace build had it and `cargo test -p nazar-core` did not; now both do. `indexmap`
 # is already in Cargo.lock under serde_json.
+
+# The watch accelerator, behind `watch`. CC0-1.0. One watcher thread for the whole process
+# (ReadDirectoryChangesW, inotify, FSEvents); `src/watch.rs` says what it is trusted with,
+# which is only ever to bring a poll forward.
+notify = { version = "9", optional = true }
 
 # `kill(pid, 0)`, the unix half of the liveness probe. Already linked into every unix
 # build of the desktop shell.
