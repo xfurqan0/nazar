@@ -60,8 +60,10 @@ pub trait Clock: Send + Sync {
 pub struct SystemClock;
 
 impl Clock for SystemClock {
+    /// Whole milliseconds, as `Date.now()` answered: every stamp on the wire that comes from
+    /// this clock (`generatedAt`, `lastSeenAt`, an ending's `at`) is an integer, as it was.
     fn now_ms(&self) -> f64 {
-        crate::js::system_time_ms(SystemTime::now())
+        crate::js::system_time_ms(SystemTime::now()).floor()
     }
 }
 
