@@ -1,7 +1,7 @@
 // N-WP26s's acceptance: a review's findings on the panes module, proven live.
 //
 // It starts a debug `nazar-desktop.exe` hidden, with a throwaway `NAZAR_HOME`, empty Claude
-// Code, Codex and Hermes homes and a PATH with no `claude`, `codex` or `hermes` on it, and
+// Code and Codex homes and a PATH with no `claude` or `codex` on it, and
 // drives both pages over WebView2's DevTools port. No input reaches any window, the window
 // is never shown, no terminal is sent Ctrl+C, and nothing real is started — the agent is a
 // harmless stand-in a debug build reads from NAZAR_PANES_AGENT_COMMAND.
@@ -11,13 +11,22 @@
 //             range. Zero terminal bytes may reach the canvas, and the panes page must get
 //             every line, the last one included — a fetched message never reaches the page,
 //             and its terminal stops after one window of unacknowledged output.
-//   origin    F2. From the canvas, navigations to another loopback port (a tiny server this
-//             script starts), to localhost, to [::1] and through a user-name trick are
-//             refused: the canvas never loads there. Then a second build with the
-//             navigation rule off (a debug build reads NAZAR_ACCEPTANCE_CANVAS_GOES_ANYWHERE)
-//             puts that other server's page in the canvas's webview, and every canvas command
-//             it calls is refused. And the permissions each page holds: emitting an event and
-//             Tauri's window, tray and menu commands are refused to both.
+//   origin    F2. From the canvas page, navigations to a loopback server (a tiny one this
+//             script starts), to the panes page, to the application's root and to a canvas
+//             asset, to the application's name on a port and through a user-name trick are
+//             refused: the canvas never loads there. Then a second build with the navigation
+//             rule off (a debug build reads NAZAR_ACCEPTANCE_CANVAS_GOES_ANYWHERE) puts that
+//             other server's page, and then the panes page, in the canvas's webview, and
+//             every canvas command — the data engine's included — is refused to both, and
+//             every terminal command to the panes page there. And the permissions each page
+//             holds: emitting an event and Tauri's window, tray and menu commands are refused
+//             to both.
+//   data      Since the data engine moved in: the application holds no listening TCP port
+//             of its own and starts no `node`; the panes page is refused every data command,
+//             and while the canvas is delivered a change and an ending, a listener in the
+//             panes page for every name the old stream used hears nothing, and Tauri's
+//             channel-data command, asked from the panes page across a wide range of ids,
+//             hands it nothing that is the canvas's state.
 //   opening   F3. With NAZAR_PANES_OPEN_DELAY_MS (debug builds only) holding a new terminal
 //             between its spawn and its table slot, the panes page is reloaded inside that
 //             gap: no terminal is left counted, the module can be switched off, and the shell
@@ -61,6 +70,8 @@ import {
   launch as start,
   pages,
   processes,
+  pwsh,
+  refused,
   sleep,
   waitForPage,
 } from './panes-driver.mjs';
@@ -103,14 +114,13 @@ function fixtureEnv(extra = {}) {
   for (const [name, dir] of [
     ['CLAUDE_CONFIG_DIR', 'claude'],
     ['CODEX_HOME', 'codex'],
-    ['HERMES_HOME', 'hermes'],
   ]) {
     const at = path.join(scratch, 'fixture', dir);
     mkdirSync(at, { recursive: true });
     env[name] = at;
   }
   const key = Object.keys(process.env).find((k) => k.toLowerCase() === 'path') ?? 'Path';
-  const agents = ['claude.exe', 'claude.cmd', 'claude.ps1', 'codex.exe', 'codex.cmd', 'codex.ps1', 'hermes.exe', 'hermes.cmd'];
+  const agents = ['claude.exe', 'claude.cmd', 'claude.ps1', 'codex.exe', 'codex.cmd', 'codex.ps1'];
   const kept = (process.env[key] ?? '').split(';').filter((dir) => dir.trim() !== '' && !agents.some((name) => existsSync(path.join(dir, name))));
   env[key] = kept.join(';');
   return { ...env, ...extra };
@@ -270,7 +280,7 @@ async function ask(term, id, line, source, ms = 20000) {
 // so a window of ids from 0 is asked for again and again, and it follows the newest id it
 // found; every fourth round a further stretch of the wide range is swept as well, so every
 // id up to the range is asked for many times over. Counts what came back.
-const THIEF = String.raw`((range) => {
+const THIEF = String.raw`((range, marker = 'row-\d+-x') => {
   const s = window.__thief = { bytes: 0, hits: 0, calls: 0, terminalLike: 0, stop: false, done: false, maxId: -1, sweeps: 0, highestAsked: 0 };
   const invoke = window.__TAURI_INTERNALS__.invoke;
   const one = (id) => invoke('plugin:__TAURI_CHANNEL__|fetch', null, { headers: { 'Tauri-Channel-Id': String(id) } }).then(
@@ -281,7 +291,7 @@ const THIEF = String.raw`((range) => {
       if (r instanceof ArrayBuffer) { s.bytes += r.byteLength; text = new TextDecoder().decode(new Uint8Array(r)); }
       else if (typeof r === 'string') { s.bytes += r.length; text = r; }
       else { const j = JSON.stringify(r) ?? ''; s.bytes += j.length; text = j; }
-      if (/row-\d+-x/.test(text)) s.terminalLike += 1;
+      if (new RegExp(marker).test(text)) s.terminalLike += 1;
     },
     () => {},
   );
@@ -397,7 +407,12 @@ const CANVAS_COMMANDS = [
   ['shell_info', {}],
   ['get_autostart', {}],
   ['get_task_text_off', {}],
-  ['get_remotes', {}],
+  ['state_subscribe', { task: true }],
+  ['state_next', { cursor: 0, task: true }],
+  ['history_list', { limit: 10, offset: 0 }],
+  ['history_ids', {}],
+  ['history_open', { sessionId: 'x', task: true }],
+  ['open_link', { link: 'repository' }],
   ['get_panes', {}],
   ['set_panes', { agent: 'claude' }],
   ['set_tabs', { active: 'all', tabs: [] }],
@@ -411,7 +426,7 @@ async function origin() {
   const foreign = await foreignServer();
   results.origin = { foreignPort: foreign.port };
   try {
-    // (a) The rule: the canvas's webview goes nowhere but its own server.
+    // (a) The rule: the canvas's webview goes nowhere but the canvas page.
     {
       const app = await launch('origin', ['--panes']);
       try {
@@ -419,13 +434,13 @@ async function origin() {
         check('origin: both pages load', canvas !== null && panes !== null);
         if (!canvas || !panes) return;
         const canvasUrl = canvas.url;
-        const canvasPort = Number(new URL(canvasUrl).port);
         const attempts = [
-          ['another loopback port', `http://127.0.0.1:${foreign.port}/`],
-          ['localhost, the canvas port', `http://localhost:${canvasPort}/`],
-          ['IPv6 loopback', `http://[::1]:${canvasPort}/`],
-          ['a user name that looks like the canvas', `http://127.0.0.1:${canvasPort}@127.0.0.1:${foreign.port}/`],
-          ['https, the canvas port', `https://127.0.0.1:${canvasPort}/`],
+          ['a loopback server', `http://127.0.0.1:${foreign.port}/`],
+          ['the panes page', 'http://tauri.localhost/panes.html'],
+          ["the application's root", 'http://tauri.localhost/'],
+          ['a canvas asset', 'http://tauri.localhost/canvas/bundle.js'],
+          ["the application's name on a port", `http://tauri.localhost:${foreign.port}/canvas/index.html`],
+          ['a user name that looks like the application', `http://tauri.localhost@127.0.0.1:${foreign.port}/`],
         ];
         const outcomes = [];
         for (const [what, url] of attempts) {
@@ -433,7 +448,7 @@ async function origin() {
           await run(app, canvas, `(location.href = ${JSON.stringify(url)}, true)`).catch(() => {});
           await sleep(1500);
           const now = await targetUrl(app, canvas.targetId);
-          const stayed = now !== null && now.startsWith(canvasUrl);
+          const stayed = now !== null && now.startsWith('http://tauri.localhost/canvas/index.html');
           outcomes.push({ what, stayed, landedOn: stayed ? null : now, serverSaw: foreign.hits.slice(hitsBefore) });
           if (!stayed) {
             // Put the canvas back for the next attempt.
@@ -446,7 +461,7 @@ async function origin() {
         // Refused means the page never loads there. WebView2 may already have sent the request\n        // when the navigation is cancelled (`serverSaw`); nothing it answers runs in the webview.\n        for (const one of outcomes) check(`origin: the canvas does not go to ${one.what}`, one.stayed, one);
         // The canvas itself still works after all that: its commands are reached.
         const info = await call(app, canvas, 'shell_info');
-        check('origin: the canvas on its own origin still reaches its commands', info.ok && info.value?.shell === true, info);
+        check('origin: the canvas page still reaches its commands', info.ok && info.value?.shell === true, info);
 
         // (c) What each page may ask of Tauri itself.
         const asked = {};
@@ -477,7 +492,8 @@ async function origin() {
         endOwn(app.pid);
       }
     }
-    // (b) Forced: the rule off, another server's page in the canvas's webview.
+    // (b) Forced: the rule off, another server's page and then the panes page in the
+    // canvas's webview.
     {
       const app = await launch('origin-forced', ['--panes'], { NAZAR_ACCEPTANCE_CANVAS_GOES_ANYWHERE: '1' });
       try {
@@ -488,26 +504,42 @@ async function origin() {
         }
         // A command from the real canvas first, so a refusal below is not a broken build.
         const real = await call(app, canvas, 'get_panes');
-        await run(app, canvas, `(location.href = ${JSON.stringify(`http://127.0.0.1:${foreign.port}/`)}, true)`).catch(() => {});
-        const landed = await until(async () => (await targetUrl(app, canvas.targetId))?.startsWith(`http://127.0.0.1:${foreign.port}/`), 10000);
-        check("origin: forced: the other server's page is in the canvas's webview", landed !== null, {
-          ruleSaidOff: consoleText(app).includes('navigation rule is off'),
-        });
-        if (!landed) return;
-        await sleep(800);
-        const hasIpc = await run(app, canvas, `typeof window.__TAURI__?.core?.invoke === 'function'`).catch(() => false);
-        const outcomes = {};
-        for (const [cmd, payload] of CANVAS_COMMANDS) {
-          const outcome = await call(app, canvas, cmd, payload).catch((error) => ({ ok: false, error: String(error) }));
-          outcomes[cmd] = outcome.ok ? 'answered' : outcome.error;
-        }
-        results.origin.forced = { realCanvasReached: real.ok, hasIpc, outcomes };
         check('origin: forced: the real canvas reached its command before', real.ok, real);
-        check(
-          'origin: forced: a page on another port is refused every canvas command',
-          hasIpc && Object.values(outcomes).every((v) => v !== 'answered' && /answers the canvas this application serves|not allowed/u.test(v)),
-          results.origin.forced,
-        );
+        results.origin.forced = { realCanvasReached: real.ok };
+        for (const [what, url] of [
+          ["another server's page", `http://127.0.0.1:${foreign.port}/`],
+          ['the panes page', 'http://tauri.localhost/panes.html'],
+        ]) {
+          await run(app, canvas, `(location.href = ${JSON.stringify(url)}, true)`).catch(() => {});
+          const landed = await until(async () => (await targetUrl(app, canvas.targetId))?.startsWith(url), 10000);
+          check(`origin: forced: ${what} is in the canvas's webview`, landed !== null, {
+            ruleSaidOff: consoleText(app).includes('navigation rule is off'),
+          });
+          if (!landed) continue;
+          await sleep(1200);
+          const hasIpc = await run(app, canvas, `typeof window.__TAURI__?.core?.invoke === 'function'`).catch(() => false);
+          const outcomes = {};
+          for (const [cmd, payload] of CANVAS_COMMANDS) {
+            const outcome = await call(app, canvas, cmd, payload).catch((error) => ({ ok: false, error: String(error) }));
+            outcomes[cmd] = outcome.ok ? 'answered' : outcome.error;
+          }
+          const panesOutcomes = {};
+          for (const cmd of ['pane_open', 'pane_context', 'pane_restore']) {
+            const outcome = await call(app, canvas, cmd, { cwd: '', cols: 80, rows: 24, tab: 'all' }).catch((error) => ({ ok: false, error: String(error) }));
+            panesOutcomes[cmd] = outcome.ok ? 'answered' : outcome.error;
+          }
+          results.origin.forced[what] = { hasIpc, outcomes, panesOutcomes };
+          check(
+            `origin: forced: ${what} in the canvas's webview is refused every canvas command, the data engine's included`,
+            hasIpc && Object.values(outcomes).every((v) => v !== 'answered' && /answers the canvas page of this application|not allowed/u.test(v)),
+            results.origin.forced[what],
+          );
+          check(
+            `origin: forced: ${what} in the canvas's webview is refused every terminal command`,
+            Object.values(panesOutcomes).every((v) => v !== 'answered'),
+            panesOutcomes,
+          );
+        }
       } finally {
         try {
           app.cdp.close();
@@ -517,6 +549,89 @@ async function origin() {
     }
   } finally {
     foreign.server.close();
+  }
+}
+
+/* ---- data: the engine in the application ---------------------------------- */
+
+// A loop in the canvas page of its own: a second subscription, which records every state and
+// every ending delivered to the page — the canvas's own loop runs beside it, untouched.
+const WATCHER = String.raw`(() => {
+  const invoke = window.__TAURI__.core.invoke;
+  const seen = window.__seen = { states: 0, ended: [], stop: false, done: false };
+  (async () => {
+    let cursor = JSON.parse(await invoke('state_subscribe', { task: false })).cursor;
+    while (!seen.stop) {
+      const next = JSON.parse(await invoke('state_next', { cursor, task: false }));
+      cursor = next.cursor;
+      if (next.state !== undefined) seen.states += 1;
+      for (const one of next.ended) seen.ended.push(one.id);
+    }
+    seen.done = true;
+  })();
+  return true;
+})()`;
+
+async function data() {
+  const sid = '00000000-0000-4000-8000-00000000da7a';
+  const sessions = path.join(scratch, 'fixture', 'claude', 'sessions');
+  mkdirSync(sessions, { recursive: true });
+  const app = await launch('data', ['--panes']);
+  results.data = { pid: app.pid };
+  try {
+    const { canvas, panes } = await bothPages(app);
+    check('data: both pages load', canvas !== null && panes !== null);
+    if (!canvas || !panes) return;
+
+    // Nothing listens and nothing of Node runs. WebView2's own processes are the
+    // application's children too; the one port they listen on is the DevTools port this
+    // script asked for, and it is reported, not counted.
+    const own = Number(pwsh(`@(Get-NetTCPConnection -State Listen -OwningProcess ${app.pid} -ErrorAction SilentlyContinue).Count`).trim());
+    const tree = below(processes(), app.pid);
+    const names = {};
+    for (const p of tree) names[p.name] = (names[p.name] ?? 0) + 1;
+    const webviewPorts = tree.length === 0 ? 0 : Number(pwsh(`@(Get-NetTCPConnection -State Listen -OwningProcess ${tree.map((p) => p.pid).join(',')} -ErrorAction SilentlyContinue).Count`).trim());
+    results.data.processes = { underTheApplication: names, listeningOfItsOwn: own, listeningUnderIt: webviewPorts, devToolsPortAskedFor: app.port };
+    check('data: the application itself holds no listening TCP port', own === 0, results.data.processes);
+    check('data: no node process runs under the application', !tree.some((p) => /^node(\.exe)?$/iu.test(p.name)), names);
+    check('data: the only port listening under it is the DevTools port this script asked for', webviewPorts <= 1, results.data.processes);
+
+    // The panes page is refused every data command.
+    for (const [cmd, payload] of CANVAS_COMMANDS.filter(([cmd]) => /^(state|history)_/u.test(cmd))) {
+      check(`data: ${cmd} from the panes page is refused`, refused(await call(app, panes, cmd, payload)));
+    }
+
+    // Listen in the panes page for every name the old stream used, and ask for channel data.
+    await run(app, panes, `(() => { window.__heard = []; for (const name of ['state', 'session-ended', 'change', 'boot-state', 'canvas-state']) window.__TAURI__.event.listen(name, (e) => window.__heard.push({ name, bytes: JSON.stringify(e.payload ?? null).length })); return true; })()`);
+    await run(app, panes, `${THIEF}(${THEFT_RANGE}, ${JSON.stringify(`"sessions"|${sid}|session-ended`)})`);
+    await run(app, canvas, WATCHER);
+    await sleep(500);
+
+    // A change, then an ending: a session file for this script's own process, then gone.
+    const file = path.join(sessions, `${process.pid}.json`);
+    writeFileSync(file, JSON.stringify({ pid: process.pid, sessionId: sid, cwd: 'C:/proj/data-check', status: 'busy', name: 'data-check', startedAt: Date.now() - 1000, updatedAt: Date.now() }));
+    const appeared = await until(async () => (await call(app, canvas, 'state_subscribe', { task: false })).value?.includes(sid), 15000, 200);
+    rmSync(file, { force: true });
+    const ended = await until(async () => (await run(app, canvas, `window.__seen.ended.length`)) > 0, 15000, 200);
+    await sleep(1500);
+
+    await run(app, canvas, `(window.__seen.stop = true, true)`);
+    await run(app, panes, `(window.__thief.stop = true, true)`);
+    await until(() => run(app, panes, `window.__thief.done`), 10000);
+    const seen = await run(app, canvas, `({ states: window.__seen.states, ended: window.__seen.ended.slice() })`);
+    const heard = await run(app, panes, `window.__heard.slice()`);
+    const thief = await run(app, panes, `({ ...window.__thief })`);
+    results.data.delivery = { appeared: appeared !== null, seen: { states: seen.states, endings: seen.ended.length, ourEnding: seen.ended.filter((id) => id === sid).length }, heardInPanes: heard.length, thief: { calls: thief.calls, hits: thief.hits, bytes: thief.bytes, stateLike: thief.terminalLike, highestIdAsked: thief.highestAsked } };
+    check('data: the canvas page was delivered the change', appeared !== null && seen.states >= 1, results.data.delivery);
+    check('data: the canvas page was told of the ending exactly once', ended !== null && seen.ended.filter((id) => id === sid).length === 1, results.data.delivery);
+    check('data: a listener in the panes page heard nothing of either', heard.length === 0, heard);
+    check("data: the channel-data command handed the panes page nothing of the canvas's state", thief.terminalLike === 0, results.data.delivery.thief);
+    check('data: the panes page really asked, across a wide range', thief.calls >= 1000, results.data.delivery.thief);
+  } finally {
+    try {
+      app.cdp.close();
+    } catch {}
+    endOwn(app.pid);
   }
 }
 
@@ -688,6 +803,7 @@ async function keys() {
 try {
   if (wanted('theft')) await theft();
   if (wanted('origin')) await origin();
+  if (wanted('data')) await data();
   if (wanted('opening')) await opening();
   if (wanted('shim')) await shim();
   if (wanted('longpath')) await longpath();

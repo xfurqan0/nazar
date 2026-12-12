@@ -1,7 +1,7 @@
 // N-WP28's acceptance: what is remembered, and what ends.
 //
 // It starts a debug `nazar-desktop.exe` with a throwaway `NAZAR_HOME`, empty Claude Code,
-// Codex and Hermes homes, and a PATH with no `claude`, `codex` or `hermes` on it, so nothing
+// Codex homes, and a PATH with no `claude` or `codex` on it, so nothing
 // real is ever started. Both pages are driven over WebView2's DevTools port: every terminal
 // comes from the grid's New button, a border is dragged with DevTools pointer events into the
 // panes page, the question is answered with its own buttons or Escape sent the same way, and
@@ -110,7 +110,6 @@ function fixtureEnv() {
   for (const [name, dir] of [
     ['CLAUDE_CONFIG_DIR', 'claude'],
     ['CODEX_HOME', 'codex'],
-    ['HERMES_HOME', 'hermes'],
   ]) {
     const at = path.join(scratch, 'fixture', dir);
     mkdirSync(at, { recursive: true });
@@ -119,7 +118,7 @@ function fixtureEnv() {
   }
   mkdirSync(path.join(fixture.claude, 'sessions'), { recursive: true });
   const key = Object.keys(process.env).find((k) => k.toLowerCase() === 'path') ?? 'Path';
-  const agents = ['claude.exe', 'claude.cmd', 'claude.ps1', 'codex.exe', 'codex.cmd', 'codex.ps1', 'hermes.exe', 'hermes.cmd'];
+  const agents = ['claude.exe', 'claude.cmd', 'claude.ps1', 'codex.exe', 'codex.cmd', 'codex.ps1'];
   env[key] = (process.env[key] ?? '')
     .split(';')
     .filter((dir) => dir.trim() !== '' && !agents.some((name) => existsSync(path.join(dir, name))))
@@ -584,7 +583,7 @@ async function ending({ app, canvas, panes, fresh }) {
   await sleep(1500);
   const left = recorded.filter((p) => exists(p.pid));
   results.ending.quit.ended = { exited: exited !== null, recorded: recorded.length, left: left.map((p) => p.name), agentAlive: exists(pid2) };
-  check('3: ended: the application exits, and no shell, agent or server of it is left', exited !== null && left.length === 0 && !exists(pid2), results.ending.quit.ended);
+  check('3: ended: the application exits, and no shell or agent of it is left', exited !== null && left.length === 0 && !exists(pid2), results.ending.quit.ended);
   check('3: the quit left the arrangement as it was last proposed', JSON.stringify(desktopJson(HOME)?.panesArrangement) === arrangementBefore, null);
   void canvas;
 }

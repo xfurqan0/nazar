@@ -2,7 +2,7 @@
 // project tab starts in that project's folder.
 //
 // It starts a debug `nazar-desktop.exe` twice, hidden, with a throwaway `NAZAR_HOME` and
-// empty Claude Code, Codex and Hermes homes, and drives both pages over WebView2's DevTools
+// empty Claude Code and Codex homes, and drives both pages over WebView2's DevTools
 // port. Every switch is the canvas's own control and every terminal is opened by the grid's
 // own New button, clicked inside the page; no input reaches any window, the window is never
 // shown, and no terminal is sent Ctrl+C.
@@ -105,7 +105,6 @@ function fixtureEnv() {
   for (const [name, dir] of [
     ['CLAUDE_CONFIG_DIR', 'claude'],
     ['CODEX_HOME', 'codex'],
-    ['HERMES_HOME', 'hermes'],
   ]) {
     const at = path.join(scratch, 'fixture', dir);
     mkdirSync(at, { recursive: true });
@@ -256,11 +255,11 @@ async function fresh() {
     for (const [cmd, payload] of [
       ['get_autostart', {}],
       ['get_task_text_off', {}],
-      ['get_remotes', {}],
+      ['state_subscribe', { task: false }],
+      ['history_ids', {}],
       ['jump_to_session', { pid: 4294967 }],
       ['set_autostart', {}],
       ['set_task_text_off', {}],
-      ['set_remotes', {}],
     ]) {
       check(`fresh: the canvas still reaches ${cmd}`, reached(await call(app, canvas, cmd, payload)));
     }

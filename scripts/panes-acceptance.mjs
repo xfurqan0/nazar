@@ -6,8 +6,9 @@
 // the build's own pages, the same calls the pages make themselves, and the one window it
 // resizes is its own build's, hidden, by handle.
 //
-//   1. panes off — the canvas loads and goes live, its eight commands still answer, no
-//      panes page exists, and a pane command from the canvas is refused;
+//   1. panes off — the canvas page is the window's first page, it goes live, its commands
+//      still answer (the data engine's included), no panes page exists, and a pane command
+//      from the canvas is refused;
 //   2. panes on (`--panes`) — the two webviews split the window and follow a resize, the
 //      canvas is refused every terminal command, the panes page is refused the canvas's,
 //      a shell opens in the folder it was given (and at home when that is no folder), a
@@ -106,8 +107,11 @@ async function canvasCommands(app, canvas) {
   check('canvas: get_autostart answers', autostart.ok && typeof autostart.value === 'boolean', autostart);
   const text = await call(app, canvas, 'get_task_text_off');
   check('canvas: get_task_text_off answers', text.ok && typeof text.value === 'boolean', text);
-  const remotes = await call(app, canvas, 'get_remotes');
-  check('canvas: get_remotes answers', remotes.ok && Array.isArray(remotes.value), remotes);
+  // The data engine's answers, which replaced the old server's routes: strings of JSON.
+  const state = await call(app, canvas, 'state_subscribe', { task: false });
+  check('canvas: state_subscribe answers the whole state', state.ok && typeof JSON.parse(state.value).cursor === 'number' && Array.isArray(JSON.parse(state.value).state.sessions), state.ok ? 'ok' : state);
+  const ids = await call(app, canvas, 'history_ids');
+  check('canvas: history_ids answers', ids.ok && Array.isArray(JSON.parse(ids.value).sessionIds), ids.ok ? 'ok' : ids);
   // A pid nobody has: the ladder runs and raises nothing.
   const jump = await call(app, canvas, 'jump_to_session', { pid: 4294967 });
   check('canvas: jump_to_session is reached', reached(jump), jump);
@@ -117,13 +121,17 @@ async function canvasCommands(app, canvas) {
   for (const [cmd, key] of [
     ['set_autostart', 'enabled'],
     ['set_task_text_off', 'off'],
-    ['set_remotes', 'aliases'],
+    // Without its name it opens nothing: the browser is never started from here.
+    ['open_link', 'link'],
   ]) {
     const outcome = await call(app, canvas, cmd);
     check(`canvas: ${cmd} is reached`, !outcome.ok && outcome.error.includes(key) && reached(outcome), outcome);
   }
-  // The boot page's command, which the canvas's origin never had.
-  check('canvas: boot_state stays refused', refused(await call(app, canvas, 'boot_state')));
+  // What the old build had and this one does not register at all.
+  for (const gone of ['boot_state', 'open_download_page', 'get_remotes', 'set_remotes']) {
+    const outcome = await call(app, canvas, gone);
+    check(`canvas: ${gone} is gone`, !outcome.ok, outcome);
+  }
 }
 
 async function geometry(app, page) {
@@ -270,44 +278,10 @@ async function panesOff() {
   const app = await launch('off', []);
   results.off = { pid: app.pid };
   try {
-    // The boot page is on screen until the server answers, a few seconds at most; when it
-    // is caught, its own command is asked for too (default.json, now scoped to the canvas
-    // webview). `open_download_page` is not: it would open a browser.
-    const boot = await waitForPage(app, (url) => /tauri\.localhost\/(index\.html)?$/u.test(url), 4000);
-    if (boot !== null) {
-      // Attached this early, the document may not have run Tauri's scripts yet.
-      let state = null;
-      let painted = null;
-      for (let tries = 0; tries < 60 && state === null; tries += 1) {
-        try {
-          const ready = await evaluate(
-            app.cdp,
-            boot.session,
-            `typeof window.__TAURI__?.core?.invoke === 'function' && document.readyState === 'complete'`,
-          );
-          if (ready) {
-            state = await call(app, boot, 'boot_state');
-            // The page asks for the same state itself; give its answer a moment to land.
-            for (let wait = 0; wait < 40 && !painted; wait += 1) {
-              painted = await evaluate(app.cdp, boot.session, `document.getElementById('shell-version')?.textContent ?? ''`);
-              if (!painted) await sleep(50);
-            }
-          } else {
-            await sleep(50);
-          }
-        } catch (error) {
-          state = { ok: false, error: String(error), gone: true };
-        }
-      }
-      results.off.bootPage = { state, painted };
-      check(
-        'off: the boot page reaches boot_state and paints it',
-        state?.gone === true || (state?.ok === true && /^Nazar desktop /u.test(String(painted))),
-        results.off.bootPage,
-      );
-    } else {
-      results.off.bootPage = 'gone before DevTools attached';
-    }
+    // No boot page: the canvas is the window's first page, and says "connecting" until the
+    // engine's first snapshot.
+    results.off.firstPages = (await pages(app)).map((t) => (isCanvas(t.url) ? 'canvas' : t.url === 'about:blank' ? 'about:blank' : 'other'));
+    check('off: no page but the canvas is ever shown', results.off.firstPages.every((kind) => kind !== 'other'), results.off.firstPages);
     const canvas = await waitForPage(app, isCanvas);
     check('off: the canvas loads', canvas !== null);
     if (canvas === null) return;
@@ -368,8 +342,8 @@ async function panesOn() {
     for (const cmd of ['pane_open', 'pane_write', 'pane_resize', 'pane_close']) {
       check(`on: ${cmd} from the canvas is refused`, refused(await call(app, canvas, cmd, { id: 1, cwd: '', cols: 80, rows: 24, data: 'x' })));
     }
-    for (const cmd of ['shell_info', 'boot_state', 'set_autostart', 'jump_to_session']) {
-      check(`on: ${cmd} from the panes page is refused`, refused(await call(app, panes, cmd, { pid: 1, enabled: false })));
+    for (const cmd of ['shell_info', 'state_subscribe', 'state_next', 'history_list', 'history_ids', 'history_open', 'open_link', 'set_autostart', 'jump_to_session']) {
+      check(`on: ${cmd} from the panes page is refused`, refused(await call(app, panes, cmd, { pid: 1, enabled: false, task: false, cursor: 0, sessionId: 'x', link: 'repository' })));
     }
     // The canvas may not frame the panes page, nor navigate to it. What a frame ended up
     // showing is read off the frame tree, and the console says who refused it.

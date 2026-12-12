@@ -178,6 +178,11 @@ export async function launch(exe, scratch, name, extraArgs, { cwd = scratch, env
       ...inherited,
       ...isolated,
       NAZAR_HOME: home,
+      // The webview's own profile beside the settings: since the canvas became the
+      // application's own page, every run shares one origin, and a profile shared between
+      // runs would carry one run's canvas workspace (its tabs, its layout) into the next.
+      // Runs that share a home share it, as one machine's restarts do.
+      WEBVIEW2_USER_DATA_FOLDER: path.join(home, 'webview2'),
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
       ...env,
     },

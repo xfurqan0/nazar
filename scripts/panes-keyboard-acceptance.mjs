@@ -10,7 +10,7 @@
 //
 // It starts a debug `nazar-desktop.exe` **with its window shown** and the module on from the
 // start — the state the loop needed — with a throwaway `NAZAR_HOME`, empty Claude Code,
-// Codex and Hermes homes, and a PATH with no `claude`, `codex` or `hermes` on it.
+// Codex homes, and a PATH with no `claude` or `codex` on it.
 //
 // **Two ways to type, and how close each is to a person.**
 //   - By default, DevTools: `Input.dispatchMouseEvent` clicks the pane inside its page and
@@ -97,7 +97,6 @@ function fixtureEnv() {
   for (const [name, dir] of [
     ['CLAUDE_CONFIG_DIR', 'claude'],
     ['CODEX_HOME', 'codex'],
-    ['HERMES_HOME', 'hermes'],
   ]) {
     const at = path.join(scratch, 'fixture', dir);
     mkdirSync(at, { recursive: true });
@@ -106,7 +105,7 @@ function fixtureEnv() {
   }
   mkdirSync(path.join(fixture.claude, 'sessions'), { recursive: true });
   const key = Object.keys(process.env).find((k) => k.toLowerCase() === 'path') ?? 'Path';
-  const agents = ['claude.exe', 'claude.cmd', 'claude.ps1', 'codex.exe', 'codex.cmd', 'codex.ps1', 'hermes.exe', 'hermes.cmd'];
+  const agents = ['claude.exe', 'claude.cmd', 'claude.ps1', 'codex.exe', 'codex.cmd', 'codex.ps1'];
   env[key] = (process.env[key] ?? '')
     .split(';')
     .filter((dir) => dir.trim() !== '' && !agents.some((name) => existsSync(path.join(dir, name))))

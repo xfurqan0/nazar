@@ -1,8 +1,8 @@
 // N-WP27's acceptance: card and pane, linked — and the jump becomes "show this pane".
 //
 // It starts a debug `nazar-desktop.exe` hidden, with a throwaway `NAZAR_HOME`, empty Claude
-// Code, Codex and Hermes homes, and a PATH with no `claude`, `codex` or `hermes` on it, so
-// nothing real is ever started — not even the server's `claude agents --json`. Both pages
+// Code, Codex homes, and a PATH with no `claude` or `codex` on it, so
+// nothing real is ever started — not even the data engine's `claude agents --json`. Both pages
 // are driven over WebView2's DevTools port: every switch is the canvas's own control, every
 // terminal comes from the grid's New button, and what a person would type into a terminal is
 // written to it through the page's own `pane_write`. No input reaches any window, the window
@@ -120,7 +120,6 @@ function fixtureEnv() {
   for (const [name, dir] of [
     ['CLAUDE_CONFIG_DIR', 'claude'],
     ['CODEX_HOME', 'codex'],
-    ['HERMES_HOME', 'hermes'],
   ]) {
     const at = path.join(scratch, 'fixture', dir);
     mkdirSync(at, { recursive: true });
@@ -130,11 +129,12 @@ function fixtureEnv() {
   mkdirSync(path.join(fixture.claude, 'sessions'), { recursive: true });
   mkdirSync(path.join(fixture.codex, 'sessions'), { recursive: true });
   mkdirSync(path.join(fixture.codex, 'thread-writer-locks'), { recursive: true });
-  // The PATH the build and its terminals get: every folder holding a `claude`, `codex` or
-  // `hermes` taken out, so the server's `claude agents --json` finds nothing to run and a
-  // terminal cannot start one by accident. Node stays: the server is a Node program.
+  // The PATH the build and its terminals get: every folder holding a `claude` or a `codex`
+  // taken out, so the data engine's `claude agents --json` finds nothing to run and a
+  // terminal cannot start one by accident. Node stays: the stand-ins typed into panes are
+  // Node one-liners.
   const key = Object.keys(process.env).find((k) => k.toLowerCase() === 'path') ?? 'Path';
-  const agents = ['claude.exe', 'claude.cmd', 'claude.ps1', 'codex.exe', 'codex.cmd', 'codex.ps1', 'hermes.exe', 'hermes.cmd'];
+  const agents = ['claude.exe', 'claude.cmd', 'claude.ps1', 'codex.exe', 'codex.cmd', 'codex.ps1'];
   const kept = (process.env[key] ?? '')
     .split(';')
     .filter((dir) => dir.trim() !== '' && !agents.some((name) => existsSync(path.join(dir, name))));
