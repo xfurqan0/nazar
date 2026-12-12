@@ -244,7 +244,7 @@ impl Default for Config {
 /// that disagree about where a user's settings live are two applications one of which is
 /// wrong.
 ///
-/// **This is not the directory `packages/core/src/paths.ts` resolves, and the two are not
+/// **This is not the directory `nazar_core::paths::nazar_home_dir` resolves, and the two are not
 /// meant to agree.** nazar-tray keeps two roots and says so in its `docs/limits-contract.md`:
 /// a *data* directory, `<home>/.nazar`, holding everything a consumer reads — `limits.json`,
 /// `limits.lock`, `tray.request`, `statusline/` — and this *settings* directory, holding the
