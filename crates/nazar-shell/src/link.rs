@@ -36,9 +36,8 @@
 //!    number, and a process whose real parent died can name a pane's shell that was handed
 //!    the same number later.
 //!
-//! **What is never linked**: a session read off another machine (`host` on the wire), a
-//! session of a provider with neither a process nor a folder rule (Hermes), and — because
-//! the canvas sends only its live state — anything from a history tree.
+//! **What is never linked**: a session of a provider with neither a process nor a folder
+//! rule, and — because the canvas sends only its live state — anything from a history tree.
 //!
 //! **Metadata only.** A session is an id, a provider, a pid, the card's name, a state word,
 //! and for Codex a redacted folder and a start time. No terminal byte is read here or
@@ -186,8 +185,6 @@ pub struct RawSession {
     pub cwd: Option<String>,
     /// When the session started, in milliseconds since 1970.
     pub started_at: Option<f64>,
-    /// The ssh alias of a session read off another machine.
-    pub host: Option<String>,
 }
 
 /// One session the shell keeps.
@@ -216,8 +213,7 @@ fn bounded(value: &str, max: usize) -> String {
 
 /// The sessions worth keeping from what the canvas sent, bounded whatever it sent:
 /// [`MAX_SESSIONS`] of them, each id at most [`MAX_ID`] characters and unique, each name at
-/// most [`MAX_NAME`]. **Never kept**: a session with a `host` — another machine's, whose
-/// pid and folder mean nothing here — a provider this module does not link, and a Claude
+/// most [`MAX_NAME`]. **Never kept**: a provider this module does not link, and a Claude
 /// session without a usable pid.
 #[must_use]
 pub fn read_sessions(raw: impl IntoIterator<Item = RawSession>) -> Vec<Session> {
@@ -225,13 +221,6 @@ pub fn read_sessions(raw: impl IntoIterator<Item = RawSession>) -> Vec<Session> 
     for one in raw {
         if kept.len() >= MAX_SESSIONS {
             break;
-        }
-        if one
-            .host
-            .as_deref()
-            .is_some_and(|host| !host.trim().is_empty())
-        {
-            continue;
         }
         let Some(provider) = Provider::parse(one.provider.trim()) else {
             continue;
@@ -907,8 +896,8 @@ mod tests {
     }
 
     #[test]
-    fn a_remote_or_unknown_provider_session_is_never_kept_so_never_linked() {
-        let raw = |id: &str, provider: &str, host: Option<&str>| RawSession {
+    fn an_unknown_provider_session_is_never_kept_so_never_linked() {
+        let raw = |id: &str, provider: &str| RawSession {
             id: id.to_owned(),
             provider: provider.to_owned(),
             pid: Some(210),
@@ -916,20 +905,18 @@ mod tests {
             state: "idle".to_owned(),
             cwd: None,
             started_at: None,
-            host: host.map(str::to_owned),
         };
         let kept = read_sessions([
-            raw("remote", "claude", Some("laptop")),
-            raw("hermes", "hermes", None),
-            raw("local", "claude", None),
-            raw("local", "claude", None),
-            raw("blank-host", "claude", Some("  ")),
+            raw("other", "hermes"),
+            raw("local", "claude"),
+            raw("local", "claude"),
+            raw("second", "claude"),
         ]);
         let ids: Vec<&str> = kept.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(
             ids,
-            ["local", "blank-host"],
-            "remote and Hermes dropped, ids unique"
+            ["local", "second"],
+            "an unknown provider dropped, ids unique"
         );
         let (table, times) = machine();
         assert_eq!(
@@ -957,7 +944,6 @@ mod tests {
             state: "busy-ish".to_owned(),
             cwd: Some("y".repeat(MAX_CWD + 5)),
             started_at: Some(f64::NAN),
-            host: None,
         });
         let kept = read_sessions(many);
         assert_eq!(kept.len(), MAX_SESSIONS);

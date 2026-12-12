@@ -106,8 +106,6 @@ pub struct SessionIn {
     cwd: Option<String>,
     #[serde(default)]
     started_at: Option<f64>,
-    #[serde(default)]
-    host: Option<String>,
 }
 
 impl SessionIn {
@@ -126,7 +124,6 @@ impl SessionIn {
             state: self.state,
             cwd: self.cwd,
             started_at: self.started_at,
-            host: self.host,
         }
     }
 }
@@ -497,7 +494,6 @@ mod tests {
                 state: String::new(),
                 cwd: None,
                 started_at: None,
-                host: None,
             }
             .raw()
             .pid
