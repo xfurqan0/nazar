@@ -58,6 +58,14 @@ webview beside the canvas, or a shell page that frames it — is the work packag
 measurement. A separate application was considered and dropped: it would repeat the server
 management, the tray and the single-instance guard the shell already has, for nothing.
 
+*Since 2026-12-12 (PROJECT.md §8) there is no Node server, no browser mode and no npm
+package*: the data engine runs inside the application, and the canvas is the application's
+own page, `canvas/index.html`, in the webview labelled `canvas`, as the grid is
+`panes.html` in the webview labelled `panes`. The answer above stands — the grid is still a
+page of its own, in a webview of its own, granted its own commands — but the two pages now
+share one origin, the application's, and the rules that keep them apart are the ones in
+*Settled by N-WP26s* below.
+
 **2. Sizes: a split tree, automatic until the hand touches it.**
 - The layout is a tree of splits with ratios — what tmux, WezTerm, Windows Terminal and
   Terminator all use. Shared borders fall out of it; a swap exchanges two leaves; a corner
@@ -85,7 +93,9 @@ management, the tray and the single-instance guard the shell already has, for no
   console resize, so every resize Nazar can avoid is one it does not cause.
 - **The arrangement is remembered per tab, in the shell's `desktop.json`**: the tree, the
   ratios and each terminal's folder — never its contents. The panes belong to the shell, not
-  to the browser, so they do not go into `localStorage` with the canvas's arrangement. On the
+  to a page, so they do not go into `localStorage` with the canvas's arrangement — which
+  matters more since the two pages share one origin, and so one `localStorage`: the panes
+  page stores nothing there. On the
   next start the terminals come back as fresh shells in their folders — **never as agents**,
   even with a switch on, because a program that starts agents by itself at login is a
   launcher — and only when the grid is first shown, not when the tray starts with Windows.
@@ -254,13 +264,19 @@ could fetch it by number with a command the access-control list does not check; 
 goes as JSON strings of base64, at most 6,000 bytes each and so always under the 8,192-byte
 line for direct delivery (`nazar_shell::panes::output_messages`, with a test that no message
 can reach it), and the queue never holds a terminal byte, whatever version of Tauri keeps
-it. **The canvas's origin is exact**: its webview navigates to the boot page and to
-`http://127.0.0.1:<the port of the server this shell started or adopted>` and nowhere else,
-following the port when a restart changes it, and every canvas command checks the calling
-page's address against that origin as well — the capability still matches any loopback port,
-because the port is known only at run time and Tauri 2.11 cannot take back a capability it
-added. **Each page holds only what it calls**: `core:default` is gone from all three
-capabilities, leaving event listening and each page's own commands. **An opening terminal
+it. **Each webview shows its own page and nothing else**: as N-WP26s left it, the canvas's
+webview navigated to the boot page and to `http://127.0.0.1:<the port of the server this
+shell started or adopted>` and nowhere else. *Since 2026-12-12 there is no server and no boot
+page*, and the canvas is the application's own page on the same origin as the grid, so the
+rule is now one page per webview, by path: the canvas's webview may show
+`/canvas/index.html` and nothing else, the panes webview `/panes.html` and nothing else
+(`nazar_shell::panes::{canvas_may_navigate, panes_may_navigate}`), on the application's
+origin with no port and no credentials. Without the second half, the canvas page loaded in
+the panes webview would hold every terminal command. Every canvas command also checks that
+the calling webview is `canvas` *and* that the page in it is the canvas page
+(`webviews::from_canvas_page`). Neither capability has a `remote` block any more. **Each page
+holds only what it calls**: `core:default` is gone from every capability (two since the boot
+page went), leaving event listening and each page's own commands. **An opening terminal
 cannot outlive its page**: every page load, module switch-off and quit starts a new
 generation; a terminal still opening when that happens is ended as it reaches the table, and
 a request from a page that has gone opens nothing. Besides those: every shell kind keeps the
@@ -374,10 +390,12 @@ which pane needs you without installing hooks and without reading terminal outpu
 
 ### What it inherits — the monitor must not change
 
-- `npx @xfurqan0/nazar` and browser mode never spawn anything. The npm package keeps zero
-  runtime dependencies and ships no terminal code.
-- Terminal bytes never pass through the Node server, never reach the SSE wire, and are never
-  parsed into state. A pane shows everything an agent prints; the monitor still reads none of
+- With the module off, nothing of it exists and nothing is spawned: no second webview, no
+  page, no process. (This was written for `npx @xfurqan0/nazar` and browser mode, which never
+  spawned anything; both are gone since 2026-12-12, and the module's switch is what carries
+  the rule now.)
+- Terminal bytes never reach the data engine or the JSON the canvas receives
+  (`nazar_core::wire`), and are never parsed into state. A pane shows everything an agent prints; the monitor still reads none of
   it, and "metadata only" holds for everything Nazar itself stores or draws.
 - The name is taken. `packages/ui/src/workspace.ts` already means the browser-local arrangement
   of tabs and cards, so the module needs another name, or every document has to say which
