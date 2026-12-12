@@ -513,7 +513,7 @@ a transcript for.
   as a flag, so changing it restarts that server — the same mechanism recording
   mode uses, and for the same reason: what the canvas is reading should be
   visible on a command line rather than hidden in a file. New page:
-  [docs/REMOTE.md](docs/REMOTE.md).
+  [docs/REMOTE.md](https://github.com/xfurqan0/nazar/blob/v0.2.0/docs/REMOTE.md) (removed since, with the remote machines).
 
 - **Session registry.** A two-second poll of `~/.claude/sessions` that always
   runs, with `fs.watch` and a 100 ms debounce on top of it as the fast path,
