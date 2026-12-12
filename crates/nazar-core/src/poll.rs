@@ -378,6 +378,37 @@ impl<R: Refresh> Poller<R> {
         clock: SharedClock,
         options: PollOptions,
     ) -> io::Result<Self> {
+        Self::spawn(name, reader, clock, options, None)
+    }
+
+    /// Take over a reader whose start pass the caller already ran, on its own thread, with
+    /// `first` the pass it ran. The watches that pass asked for are taken at once and the
+    /// timers count from now; no second start pass runs.
+    ///
+    /// This is how the join starts: every reader's first pass runs before the first
+    /// snapshot is published, as `await start()` did in the TypeScript, and the poller only
+    /// keeps it current from there.
+    ///
+    /// # Errors
+    ///
+    /// Only when the thread cannot be spawned.
+    pub fn resume(
+        name: &str,
+        reader: R,
+        clock: SharedClock,
+        options: PollOptions,
+        first: &Pass,
+    ) -> io::Result<Self> {
+        Self::spawn(name, reader, clock, options, Some(first.watched().to_vec()))
+    }
+
+    fn spawn(
+        name: &str,
+        reader: R,
+        clock: SharedClock,
+        options: PollOptions,
+        resumed: Option<Vec<PathBuf>>,
+    ) -> io::Result<Self> {
         let (tx, rx) = mpsc::channel::<Message>();
         let events = tx.clone();
         let thread = thread::Builder::new()
@@ -405,7 +436,10 @@ impl<R: Refresh> Poller<R> {
                     watches.sync(pass.watched(), &callback);
                 };
 
-                run(&mut reader, Cause::Start, &mut watches);
+                match &resumed {
+                    Some(watched) => watches.sync(watched, &callback),
+                    None => run(&mut reader, Cause::Start, &mut watches),
+                }
                 let mut schedule = Schedule::new(&options, elapsed());
                 loop {
                     let message = match schedule.deadline() {
@@ -781,6 +815,42 @@ mod tests {
             factory.live.load(Ordering::SeqCst),
             0,
             "the watch ends with the poller"
+        );
+    }
+
+    #[test]
+    fn a_resumed_poller_runs_no_second_start_pass_and_holds_the_first_passes_watches() {
+        let (tx, rx) = mpsc::channel();
+        let factory = Arc::new(FakeWatches::default());
+        let mut reader = Recorder {
+            target: Some(PathBuf::from("target")),
+            sink: Some(tx),
+            ..Recorder::default()
+        };
+        let mut first = Pass::new(Cause::Start, 0.0);
+        reader.refresh(&mut first);
+        assert_eq!(next(&rx), Cause::Start);
+        let poller = Poller::resume(
+            "poll-resumed",
+            reader,
+            Arc::new(SystemClock),
+            PollOptions {
+                timers: vec![Duration::from_millis(20)],
+                debounce: Duration::from_millis(5),
+                watch: Some(factory.clone()),
+            },
+            &first,
+        )
+        .unwrap();
+        assert_eq!(next(&rx), Cause::Timer(0), "the timer, not a second start");
+        assert_eq!(
+            factory.callbacks.lock().unwrap()[0].0,
+            PathBuf::from("target")
+        );
+        let reader = poller.stop().unwrap();
+        assert_eq!(
+            reader.passes.iter().filter(|p| p.0 == Cause::Start).count(),
+            1
         );
     }
 

@@ -130,6 +130,8 @@ pub mod limits_file;
 pub mod project_settings;
 pub mod quota;
 pub mod statusline_captures;
+// The last lane: the join, and the engine that runs every reader behind it.
+pub mod state;
 
 /// The version every part of Nazar reports, from the workspace manifest.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
