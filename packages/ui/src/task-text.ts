@@ -65,22 +65,3 @@ export function writeTaskText(storage: StorageLike, on: boolean): void {
     // trade and the same one `notes.ts` and `names.ts` make.
   }
 }
-
-/**
- * The query string a data request carries, given the choice.
- *
- * One function so the SSE subscription and the history fetch cannot drift: they
- * are two channels showing one canvas, and a card whose task line appears live
- * and vanishes in history would be a bug that only shows up in the last place
- * anybody looks.
- */
-export function taskQuery(on: boolean): string {
-  return on ? 'task=1' : '';
-}
-
-/** Append {@link taskQuery} to a path that may already carry a query string. */
-export function withTaskQuery(path: string, on: boolean): string {
-  const query = taskQuery(on);
-  if (query.length === 0) return path;
-  return `${path}${path.includes('?') ? '&' : '?'}${query}`;
-}

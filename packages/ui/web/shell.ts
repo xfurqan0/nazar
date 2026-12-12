@@ -1,21 +1,20 @@
 /**
- * The one seam between the canvas and the desktop shell.
+ * The one seam between the canvas and the desktop application.
  *
- * The canvas is served over http by the same Node process `npx @xfurqan0/nazar` runs,
- * whether it is being read in Firefox or inside the Tauri window. **There is one
- * bundle**, and browser mode is not a degraded version of anything: it is the default.
- * So everything the shell adds has to be *detected* rather than assumed, and this module
- * is the only place that does the detecting.
+ * The canvas is the application's own page, and everything it draws comes from the data
+ * engine running in the application (`apps/desktop/src/data.rs`), asked for through the
+ * commands below. The page also runs without the application — demo mode, screenshots, a
+ * test — so the application is *detected* rather than assumed, and this module is the only
+ * place that does the detecting.
  *
- * Detection is `window.__TAURI__`. The shell sets `withGlobalTauri`, so the global is
- * present exactly when the page is inside it; in a browser it is `undefined` and every
+ * Detection is `window.__TAURI__`. The application sets `withGlobalTauri`, so the global is
+ * present exactly when the page is inside it; anywhere else it is `undefined` and every
  * method below answers `undefined` rather than throwing. Nothing here imports
- * `@tauri-apps/api` — the canvas has no runtime dependencies and is not about to grow
- * one for a feature most of its users cannot reach.
+ * `@tauri-apps/api` — the canvas has no runtime dependencies.
  *
- * The commands are the shell's own (`apps/desktop/src/main.rs`). They are reachable from
- * this origin because `apps/desktop/capabilities/canvas.json` names the loopback address;
- * that file is where the reasoning about *why* a remote origin gets IPC at all lives.
+ * The commands are the application's own (`apps/desktop/src/main.rs`, `data.rs`), granted
+ * to this page in the webview labelled `canvas` and to nothing else
+ * (`apps/desktop/capabilities/canvas.json`).
  */
 import { t } from '../src/strings.ts';
 import type { ShellSession } from '../src/pane-link.ts';
@@ -103,6 +102,25 @@ export interface JumpOutcome {
   readonly message: string;
 }
 
+/**
+ * What `state_subscribe` and `state_next` answer, parsed. The state is the JSON
+ * `nazar_core::wire` produces (`../src/wire.ts`); an ending carries at least its id.
+ */
+export interface StateDelivery {
+  readonly cursor: number;
+  readonly state?: unknown;
+  readonly ended?: readonly { readonly id?: unknown }[];
+}
+
+/**
+ * Why a data command failed: `not-found` (the old 404 — an id nobody has) or `unavailable`
+ * (the old 503 — the engine is starting, restarting, or failed).
+ */
+export type DataError = 'not-found' | 'unavailable';
+
+/** The answer of a data command: its parsed JSON, or why there is none. */
+export type DataAnswer<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: DataError };
+
 /** The sliver of the injected global this file uses. */
 interface TauriGlobal {
   readonly core?: {
@@ -153,6 +171,49 @@ export class Shell {
     }
   }
 
+  /**
+   * A data command. Its answer is a JSON string (`data.rs` says why a string), parsed here;
+   * a failure is one of the two words the shell answers with, anything else `unavailable`.
+   */
+  private async data<T>(command: string, args?: Record<string, unknown>): Promise<DataAnswer<T>> {
+    try {
+      const text = await this.invoke(command, args);
+      return { ok: true, value: JSON.parse(String(text)) as T };
+    } catch (error) {
+      return { ok: false, error: error === 'not-found' ? 'not-found' : 'unavailable' };
+    }
+  }
+
+  /** The whole state now, and where the next {@link stateNext} continues from. */
+  stateSubscribe(task: boolean): Promise<DataAnswer<StateDelivery>> {
+    return this.data<StateDelivery>('state_subscribe', { task });
+  }
+
+  /** What happened after `cursor`: endings, then the newest state. Waits up to 20 s. */
+  stateNext(cursor: number, task: boolean): Promise<DataAnswer<StateDelivery>> {
+    return this.data<StateDelivery>('state_next', { cursor, task });
+  }
+
+  /** One page of past sessions. */
+  historyList<T>(limit: number, offset: number): Promise<DataAnswer<T>> {
+    return this.data<T>('history_list', { limit, offset });
+  }
+
+  /** Every past session id. */
+  historyIds<T>(): Promise<DataAnswer<T>> {
+    return this.data<T>('history_ids');
+  }
+
+  /** One past session. */
+  historyOpen<T>(sessionId: string, task: boolean): Promise<DataAnswer<T>> {
+    return this.data<T>('history_open', { sessionId, task });
+  }
+
+  /** Open one of the page's two links in the machine's browser, by name. */
+  openLink(link: 'repository' | 'usage'): Promise<null | undefined> {
+    return this.call<null>('open_link', { link });
+  }
+
   /** What the shell is and what it can do. */
   info(): Promise<ShellInfo | undefined> {
     return this.call<ShellInfo>('shell_info');
@@ -176,11 +237,11 @@ export class Shell {
   /**
    * N-WP15a: is this machine in recording mode — task text hard-disabled?
    *
-   * `true` means the child server was started with `--no-task-text`, so no
-   * browser talking to it can be shown a task line however its own switch is
-   * set. `undefined` means the shell did not answer, which the canvas reads as
-   * "not on": the safe direction here is the one that leaves the browser's own
-   * switch in charge, and that switch is itself off by default.
+   * `true` means the data engine runs without task text, so this page cannot be
+   * shown a task line however its own switch is set. `undefined` means the shell did
+   * not answer, which the canvas reads as "not on": the safe direction here is the
+   * one that leaves the page's own switch in charge, and that switch is itself off by
+   * default.
    */
   taskTextOff(): Promise<boolean | undefined> {
     return this.call<boolean>('get_task_text_off');
@@ -189,10 +250,10 @@ export class Shell {
   /**
    * Turn recording mode on or off; resolves with what it is **now**.
    *
-   * The shell rewrites `desktop.json` and restarts the child server, so this
-   * call takes about as long as a server start and the canvas has to re-open
-   * its stream once it resolves. It answers with the state it reached rather
-   * than the one it was asked for, so a restart that failed paints the switch
+   * The shell rewrites `desktop.json` and restarts the data engine with its readers
+   * built for the new answer, so this call takes about as long as a start and the
+   * canvas subscribes again once it resolves. It answers with the state it reached
+   * rather than the one it was asked for, so a restart that failed paints the switch
    * back instead of leaving a control that lies.
    */
   setTaskTextOff(off: boolean): Promise<boolean | undefined> {

@@ -6,6 +6,15 @@
     <meta name="color-scheme" content="light dark" />
     <meta name="referrer" content="no-referrer" />
     <!--
+      The page's own policy, on top of the application's: no inline script and no
+      inline style, nothing from anywhere but this page's own files, and the
+      application's IPC as the only other address (`apps/desktop/src/data.rs`).
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'"
+    />
+    <!--
       N-WP15: the tagline moved off the bar and onto the tab, and
       `web/static-text.ts` writes it — the markup carries the product's name and
       no sentence: every word is in `packages/ui/strings.json`.
@@ -590,9 +599,8 @@
 
             <section class="nz-sidebar__group nz-sidebar__about">
               <h2 class="nz-sidebar__heading" data-nz-t="settings.about"></h2>
-              <p class="nz-about__line" data-nz-rich="about.doctor">
+              <p class="nz-about__line" data-nz-rich="about.version">
                 <span data-nz-slot="version" id="about-version"></span>
-                <code data-nz-slot="command">nazar doctor</code>
               </p>
               <p id="shell-about" class="nz-about__line" data-nz-rich="about.jump" hidden>
                 <kbd data-nz-slot="enter" class="nz-kbd">Enter</kbd>

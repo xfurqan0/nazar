@@ -3,12 +3,14 @@
  * banner, the tabs, the sidebar, and the states that are not "everything is
  * fine".
  *
- * The data channel is `EventSource` on `/api/events`. It reconnects on its own
- * and every frame is a whole snapshot, so there is no resume logic and no
- * "catching up": a reconnect is just the next render. While it is down the
- * canvas stays on screen with a visible *disconnected* pill rather than going
- * blank, because a monitor that empties itself when its own socket drops has
- * told you something false about your machine.
+ * The data channel is the application's own (`apps/desktop/src/data.rs`): a
+ * subscription that answers with the whole state, then a request that waits for
+ * the next change and is made again as soon as it answers. Every state is a whole
+ * snapshot, so there is no resume logic and no "catching up": a subscription after
+ * a failure is just the next render. While it fails the canvas stays on screen
+ * with a visible *disconnected* pill rather than going blank, because a monitor
+ * that empties itself when its own channel drops has told you something false
+ * about your machine.
  *
  * WP4c added the half of a canvas that was missing: cards go where you put
  * them, tabs are separate views of the same machine, and the arrangement lives
@@ -97,7 +99,7 @@ import {
   waitingIds,
   writeSound,
 } from '../src/sound.ts';
-import { readTaskText, withTaskQuery, writeTaskText } from '../src/task-text.ts';
+import { readTaskText, writeTaskText } from '../src/task-text.ts';
 import { readUsageOpen, writeUsageOpen } from '../src/usage-popover.ts';
 import type { LayoutState, TabsState } from '../src/workspace.ts';
 import {
@@ -149,7 +151,7 @@ import {
 } from './canvas.ts';
 import { ColourSettings } from './colours.ts';
 import { html, setAttr, setClass, setText } from './dom.ts';
-import { HistoryPanel, httpTransport, type HistoryTransport } from './history.ts';
+import { HistoryPanel, absentTransport, shellTransport, type HistoryTransport } from './history.ts';
 import { NeedsYouStrip } from './needs-you.ts';
 import { NotesLayer } from './notes.ts';
 import { ProjectsPanel, SessionList, type ProjectView, type SessionRow } from './projects.ts';
@@ -2368,25 +2370,44 @@ function start(): void {
   /*
    * N-WP15a: what the two link entries actually do.
    *
-   * *Open* is `window.open(..., '_blank', 'noopener')` in both modes and that is
-   * not a compromise — the shell's `capabilities/canvas.json` deliberately grants
-   * the canvas no shell or opener permission at all, and a webview navigation to
-   * an external site is caught by Tauri's own external-link handling, which
-   * hands it to the machine's browser. So the page asks for the same thing
-   * everywhere and each host does the right thing with it, instead of the canvas
-   * having to learn which host it is in and the shell having to grow a fifth
-   * command the whole loopback origin could then call.
+   * *Open* hands the link to the application, by name (`openExternal`): the
+   * canvas's webview may not leave the canvas page, and the application opens
+   * only the two addresses it knows, so a page cannot hand an opener an address
+   * of its own. Outside the application (demo mode in a browser) it is a plain
+   * `window.open`.
    *
    * *Copy* fails silently. `navigator.clipboard` is refused in some contexts and
    * needs a permission in others; the address is printed in the menu the user is
    * looking at, so a failure leaves them one selection away from it, and a hint
    * saying "could not copy" would be noise on top of something they can see.
    */
+  /** The page's two external links, by the names the application knows them by. */
+  const EXTERNAL_LINKS: Readonly<Record<string, 'repository' | 'usage'>> = {
+    'https://github.com/xfurqan0/nazar': 'repository',
+    'https://github.com/xfurqan0/nazar#usage-limits-cost-and-context': 'usage',
+  };
+  const openExternal = (href: string): void => {
+    if (shell === undefined) {
+      window.open(href, '_blank', 'noopener');
+      return;
+    }
+    const link = EXTERNAL_LINKS[href];
+    if (link !== undefined) void shell.openLink(link);
+  };
+  // A click on one of them is the same request: never a navigation of this webview.
+  document.addEventListener('click', (event) => {
+    const anchor = event.target instanceof Element ? event.target.closest('a') : null;
+    const href = anchor?.getAttribute('href');
+    if (href === null || href === undefined || !/^https?:/u.test(href)) return;
+    event.preventDefault();
+    openExternal(href);
+  });
+
   const linkMenu = new LinkMenu({
     root: linkMenuRoot,
     onPick: (item, href) => {
       if (item === 'open') {
-        window.open(href, '_blank', 'noopener');
+        openExternal(href);
         return;
       }
       void navigator.clipboard?.writeText(href).catch(() => undefined);
@@ -3044,7 +3065,9 @@ function start(): void {
     ? makeDemoHistory()
     // N-WP15a: a getter rather than a value, so a session opened after the
     // switch moved is fetched the way the live canvas is drawing.
-    : httpTransport(() => taskText);
+    : shell === undefined
+      ? absentTransport()
+      : shellTransport(shell, () => taskText);
 
   const panel = new HistoryPanel({
     root: historyRoot,
@@ -3356,103 +3379,103 @@ function start(): void {
   setConnection('connecting');
   let everConnected = false;
   /*
-   * N-WP15a: the stream carries the setting in its URL.
-   *
-   * `?task=1` only when this browser asked for it. A server started with
-   * `--no-task-text` ignores the parameter and answers without the field, which
-   * is the precedence that matters: the machine's owner outranks the page.
-   */
-  let source = new EventSource(withTaskQuery('/api/events', taskText));
-  /*
    * N-WP16: which sessions were waiting for the user on the previous frame.
    *
    * `undefined` until the first frame lands, and that is the whole of the guard
    * against a burst on open: a canvas that opens onto three sessions already
    * waiting has watched none of them *start* waiting, so the first frame seeds
-   * this and rings for nothing. It survives a reconnect on purpose — a session
-   * that started waiting while the socket was down is a transition the user has
-   * genuinely not seen yet.
+   * this and rings for nothing. It survives a resubscription on purpose — a
+   * session that started waiting while the channel was down is a transition the
+   * user has genuinely not seen yet.
    */
   let waitingBefore: ReadonlySet<string> | undefined;
-  const listen = (channel: EventSource): void => {
-    channel.addEventListener('state', (event) => {
-      try {
-        state = JSON.parse((event as MessageEvent<string>).data) as StateSnapshot;
-      } catch {
-        return;
+  const takeState = (next: unknown): void => {
+    if (next === null || typeof next !== 'object') return;
+    state = next as StateSnapshot;
+    const waitingNow = waitingIds(state.sessions);
+    if (waitingBefore !== undefined) {
+      for (const id of newlyWaiting(waitingBefore, waitingNow)) {
+        sounds.handle({ kind: 'waiting', sessionId: id });
       }
-      const waitingNow = waitingIds(state.sessions);
-      if (waitingBefore !== undefined) {
-        for (const id of newlyWaiting(waitingBefore, waitingNow)) {
-          sounds.handle({ kind: 'waiting', sessionId: id });
-        }
-      }
-      waitingBefore = waitingNow;
-      everConnected = true;
-      // N-WP20: stamped from the browser's clock, not the snapshot's. The age
-      // shown is "how long since this page last heard anything", which is what
-      // a reader of a stale canvas is actually asking.
-      lastStateAt = Date.now();
-      setConnection('live');
-      schedule();
-      // N-WP27: here rather than in a frame, because a canvas hidden behind the grid draws
-      // no frames and the panes still want to know.
-      tellShellSessions();
-      // One sweep, once, and only to decide what to forget. It opens no
-      // transcript: the scanner answers this from `readdir` and `stat` alone.
-      // N-WP20: ids rather than a page of the listing, and a failure prunes
-      // nothing at all — `pruned` stays false so the next frame retries.
-      if (!pruned) {
-        void transport.ids().then(prune, () => undefined);
-      }
-    });
-    /*
-     * N-WP16: the one frame on this stream that is not a whole state.
-     *
-     * The server sends it when the *registry* drops a session — the session-level
-     * `session-gone`, the same signal `agent-done.ts` uses for a subagent — and
-     * sends it once, to whoever is connected at the time. A subagent finishing
-     * sends nothing: a busy session finishes dozens a minute.
-     *
-     * A frame this cannot read is dropped rather than guessed at. There is
-     * nothing to recover: the next one is a whole snapshot.
-     */
-    channel.addEventListener('session-ended', (event) => {
-      let ended: { id?: unknown };
-      try {
-        ended = JSON.parse((event as MessageEvent<string>).data) as { id?: unknown };
-      } catch {
-        return;
-      }
-      if (typeof ended.id === 'string') sounds.handle({ kind: 'ended', sessionId: ended.id });
-    });
-    channel.addEventListener('open', () => {
-      everConnected = true;
-      setConnection('live');
-    });
-    channel.addEventListener('error', () => {
-      // EventSource retries on its own and leaves `readyState` at CONNECTING
-      // while it does, so that flag cannot tell "starting up" from "dropped".
-      // Having once been live is what makes this a disconnection, and the canvas
-      // keeps the last snapshot on screen rather than blanking itself.
-      setConnection(everConnected ? 'lost' : 'connecting');
-    });
+    }
+    waitingBefore = waitingNow;
+    everConnected = true;
+    // N-WP20: stamped from the page's clock, not the snapshot's. The age shown
+    // is "how long since this page last heard anything", which is what a reader
+    // of a stale canvas is actually asking.
+    lastStateAt = Date.now();
+    setConnection('live');
+    schedule();
+    // N-WP27: here rather than in a frame, because a canvas hidden behind the grid draws
+    // no frames and the panes still want to know.
+    tellShellSessions();
+    // One sweep, once, and only to decide what to forget. It opens no
+    // transcript: the scanner answers this from `readdir` and `stat` alone.
+    // N-WP20: ids rather than a page of the listing, and a failure prunes
+    // nothing at all — `pruned` stays false so the next frame retries.
+    if (!pruned) {
+      void transport.ids().then(prune, () => undefined);
+    }
   };
-  listen(source);
+  /*
+   * N-WP16: the one answer that is not a whole state. The engine announces a
+   * session once, when the *registry* drops it — the session-level
+   * `session-gone`, the same signal `agent-done.ts` uses for a subagent — to the
+   * subscriptions open at the time, and never again. A subagent finishing sends
+   * nothing: a busy session finishes dozens a minute. One this cannot read is
+   * dropped rather than guessed at.
+   */
+  const takeEnded = (ended: readonly { readonly id?: unknown }[] | undefined): void => {
+    for (const one of ended ?? []) {
+      if (typeof one.id === 'string') sounds.handle({ kind: 'ended', sessionId: one.id });
+    }
+  };
 
   /*
-   * N-WP15a. Closing and re-opening rather than asking the old stream to change
-   * its mind: the server decided this connection's shape when it accepted it,
-   * and a second connection left open would go on pushing frames of the old
-   * shape underneath the new one.
+   * N-WP15a: the subscription carries the setting, and a change of it is a new
+   * subscription. The engine applies it on top of the machine's switch: with
+   * recording mode on the readers never read the text, and asking changes
+   * nothing — the machine's owner outranks the page.
    *
-   * `everConnected` is deliberately not reset. This is not a dropped socket and
-   * the canvas must not flash *disconnected* because somebody moved a switch.
+   * `subscription` counts subscriptions: a loop that finds it moved on stops,
+   * so a resubscription never leaves the old loop drawing underneath the new.
+   * `everConnected` is deliberately not reset by a resubscription. That is not a
+   * dropped channel and the canvas must not flash *disconnected* because
+   * somebody moved a switch.
    */
+  let subscription = 0;
+  const follow = async (): Promise<void> => {
+    if (shell === undefined) return;
+    subscription += 1;
+    const mine = subscription;
+    const wanted = taskText;
+    for (;;) {
+      const first = await shell.stateSubscribe(wanted);
+      if (mine !== subscription) return;
+      if (!first.ok) {
+        // Having once been live is what makes this a disconnection; before that
+        // the engine is still starting.
+        setConnection(everConnected ? 'lost' : 'connecting');
+        await new Promise((resolve) => window.setTimeout(resolve, 3000));
+        if (mine !== subscription) return;
+        continue;
+      }
+      takeState(first.value.state);
+      let cursor = first.value.cursor;
+      for (;;) {
+        const next = await shell.stateNext(cursor, wanted);
+        if (mine !== subscription) return;
+        if (!next.ok) break;
+        takeEnded(next.value.ended);
+        if (next.value.state !== undefined) takeState(next.value.state);
+        cursor = next.value.cursor;
+      }
+      setConnection('lost');
+    }
+  };
+  void follow();
   restartStream = (): void => {
-    source.close();
-    source = new EventSource(withTaskQuery('/api/events', taskText));
-    listen(source);
+    void follow();
   };
 
   // Elapsed times and write ages keep moving between snapshots. N-WP20: so does

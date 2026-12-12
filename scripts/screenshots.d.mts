@@ -31,11 +31,11 @@ export function findBrowser(override?: string): string;
 /** A port nothing is listening on. */
 export function freePort(): Promise<number>;
 
-/** `bin/nazar.mjs` on `port`, with `env` laid over the inherited environment. */
+/** The built canvas served on `port` (`serve-canvas.mjs`); `env` is ignored. */
 export function startServer(
   port: number,
   env?: Record<string, string>,
-): Promise<{ child: ChildProcess; origin: string }>;
+): Promise<import('./serve-canvas.mjs').CanvasServer>;
 
 /** A headless browser on its own profile, and its DevTools endpoint. */
 export function startBrowser(

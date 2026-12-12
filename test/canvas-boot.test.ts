@@ -3,24 +3,28 @@
  *
  * Every other suite drives the page's modules one at a time, and none of them
  * runs `start()` in `web/app.ts` — the one function that builds the whole page,
- * restores what the browser remembered, and opens the stream. That function
- * had a bug no module test could see: restoring a drawer left open called
- * `schedule()` about a thousand lines before `schedule` was declared, so the
- * page threw a `ReferenceError` in the temporal dead zone, `start()` stopped
- * before it reached `new EventSource`, and the pill said *connecting…* forever.
+ * restores what the browser remembered, and subscribes to the application's
+ * state. That function had a bug no module test could see: restoring a drawer
+ * left open called `schedule()` about a thousand lines before `schedule` was
+ * declared, so the page threw a `ReferenceError` in the temporal dead zone,
+ * `start()` stopped before it reached the subscription, and the pill said
+ * *connecting…* forever.
  * A reload did not help, because the drawer was still remembered as open. It
  * was in the first commit and in 0.1.0, and it looked like a network problem
  * in the desktop shell, whose webview is the one browser that had the drawer
  * open.
  *
- * So this loads the real bundle from the real server in a real browser, opens
- * the drawer the way a user does, reloads, and asks the page two things: did
- * anything throw, and did the stream come up. It is the only test in the
- * repository that starts a browser, and it uses the client the screenshots and
- * the tour already use rather than a third one.
+ * So this loads the real bundle in a real browser, opens the drawer the way a
+ * user does, reloads, and asks the page two things: did anything throw, and did
+ * the subscription come up. The page is served by `scripts/serve-canvas.mjs`
+ * and the application's commands by a stand-in installed into the page before
+ * it loads — the empty state, and a next answer that never comes — so the test
+ * proves the page reaches the subscription, which is what the bug stopped. It is
+ * the only test in the repository that starts a browser, and it uses the client
+ * the screenshots and the tour already use rather than a third one.
  *
- * **Nothing on this machine is drawn.** The server gets an empty home, so it
- * reads no transcript, and `startServer` passes `--no-task-text` besides.
+ * **Nothing on this machine is drawn.** The stand-in answers an empty state and
+ * nothing reads a store.
  *
  * **No browser, no run — except in CI.** A contributor without Chrome or Edge
  * sees this skipped and told why. CI has one on every runner, and a gate that
@@ -32,16 +36,30 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import {
-  Cdp,
-  evaluate,
-  findBrowser,
-  freePort,
-  startBrowser,
-  startServer,
-} from '../scripts/screenshots.mjs';
+import { Cdp, evaluate, findBrowser, freePort, startBrowser } from '../scripts/screenshots.mjs';
+import { serveCanvas } from '../scripts/serve-canvas.mjs';
 
-/** How long a page gets to open its stream. A healthy one takes well under a second. */
+/**
+ * The application's commands, as far as this page needs them: the whole state once, a next
+ * answer that never comes, no history. Installed before the page's own script runs.
+ */
+const STAND_IN = `(() => {
+  const state = JSON.stringify({ cursor: 1, state: { generatedAt: Date.now(), sessions: [],
+    commandAvailable: false, warnings: 0,
+    empty: { reason: 'noSessions', agentsOk: false, sessionFiles: 0, wrapper: false } } });
+  const ids = JSON.stringify({ generatedAt: 0, sessionIds: [], total: 0, listMs: 0, warnings: 0 });
+  const answers = {
+    state_subscribe: () => Promise.resolve(state),
+    state_next: () => new Promise(() => {}),
+    history_ids: () => Promise.resolve(ids),
+  };
+  window.__TAURI__ = {
+    core: { invoke: (command) => (answers[command] ?? (() => Promise.reject('unavailable')))() },
+    event: { listen: () => Promise.resolve(() => {}) },
+  };
+})();`;
+
+/** How long a page gets to subscribe. A healthy one takes well under a second. */
 const LIVE_WITHIN_MS = 15_000;
 
 /** The browser to drive, or `undefined` when there is none and that is allowed. */
@@ -77,7 +95,7 @@ async function waitForStatus(
   );
 }
 
-test('a canvas reloaded with its drawer open opens its stream', async (t) => {
+test('a canvas reloaded with its drawer open subscribes to its state', async (t) => {
   const executable = browserOrNothing();
   if (executable === undefined) {
     t.skip('no Chrome or Edge on this machine; CI runs this');
@@ -85,18 +103,11 @@ test('a canvas reloaded with its drawer open opens its stream', async (t) => {
   }
 
   const scratch = mkdtempSync(path.join(os.tmpdir(), 'nazar-boot-'));
-  const home = path.join(scratch, 'home');
   const profile = path.join(scratch, 'profile');
-  mkdirSync(home);
   mkdirSync(profile);
 
   const port = await freePort();
-  const server = await startServer(port, {
-    HOME: home,
-    USERPROFILE: home,
-    CLAUDE_CONFIG_DIR: path.join(home, '.claude'),
-    CODEX_HOME: path.join(home, '.codex'),
-  });
+  const server = await serveCanvas(port);
   let browser: Awaited<ReturnType<typeof startBrowser>> | undefined;
   let cdp: Cdp | undefined;
   try {
@@ -112,6 +123,7 @@ test('a canvas reloaded with its drawer open opens its stream', async (t) => {
     });
     await cdp.send('Runtime.enable', {}, sessionId);
     await cdp.send('Page.enable', {}, sessionId);
+    await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: STAND_IN }, sessionId);
 
     // A first visit, drawer closed: the case that always worked, and the baseline.
     let loaded = cdp.once('Page.loadEventFired', sessionId, 20_000);
@@ -128,7 +140,7 @@ test('a canvas reloaded with its drawer open opens its stream', async (t) => {
       'the menu button did not open the drawer',
     );
 
-    // Come back to it: this is the load that used to stop before the stream.
+    // Come back to it: this is the load that used to stop before the subscription.
     loaded = cdp.once('Page.loadEventFired', sessionId, 20_000);
     await cdp.send('Page.reload', {}, sessionId);
     await loaded;
@@ -141,7 +153,7 @@ test('a canvas reloaded with its drawer open opens its stream', async (t) => {
     );
   } finally {
     cdp?.close();
-    server.child.kill();
+    await server.close();
     if (browser !== undefined) {
       const gone = new Promise((resolve) => browser?.child.once('exit', resolve));
       browser.child.kill();

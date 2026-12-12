@@ -40,13 +40,15 @@ const switchesRs = readFileSync(path.join(desktopDir, 'src', 'switches.rs'), 'ut
 const linksRs = readFileSync(path.join(desktopDir, 'src', 'links.rs'), 'utf8');
 const buildRs = readFileSync(path.join(desktopDir, 'build.rs'), 'utf8');
 const capability = readFileSync(path.join(desktopDir, 'capabilities', 'canvas.json'), 'utf8');
-const localCapability = readFileSync(path.join(desktopDir, 'capabilities', 'default.json'), 'utf8');
+// The data engine's five commands live beside the engine they ask.
+const dataRs = readFileSync(path.join(desktopDir, 'src', 'data.rs'), 'utf8');
+const openerRs = readFileSync(path.join(desktopDir, 'src', 'opener.rs'), 'utf8');
 
 /** `allow-shell-info` is the permission generated for the command `shell_info`. */
 const permissionFor = (command: string): string => `allow-${command.replaceAll('_', '-')}`;
 
 /** Every command `shell.ts` invokes, read out of the source rather than listed twice. */
-const invoked = [...shell.matchAll(/call<[^>]*>\('([a-z_]+)'/g)]
+const invoked = [...shell.matchAll(/(?:call|data)<[^>]*>\('([a-z_]+)'/g)]
   .map((match) => match[1])
   .filter((name): name is string => name !== undefined);
 
@@ -66,10 +68,14 @@ test('the canvas invokes only commands the shell actually registers', () => {
       ? switchesRs
       : handler.includes(`links::${command}`)
         ? linksRs
-        : mainRs;
+        : handler.includes(`data::${command}`)
+          ? dataRs
+          : handler.includes(`opener::${command}`)
+            ? openerRs
+            : mainRs;
     assert.match(
       source,
-      new RegExp(`#\\[tauri::command\\][\\s\\S]{0,200}fn ${command}\\b`),
+      new RegExp(`#\\[tauri::command\\][\\s\\S]{0,200}(?:async )?fn ${command}\\b`),
       `"${command}" is in the handler list but is not a #[tauri::command]`,
     );
   }
@@ -95,28 +101,23 @@ test('every command the canvas calls is declared, registered and granted', () =>
   }
 });
 
-test('the boot page gets its own two commands and none of the canvas ones', () => {
-  const local = JSON.parse(localCapability) as { permissions: string[]; remote?: unknown };
-  assert.equal(local.remote, undefined, 'the local capability must not name a remote origin');
-  for (const command of ['boot_state', 'open_download_page']) {
-    assert.ok(local.permissions.includes(permissionFor(command)), `missing ${command}`);
-    assert.ok(buildRs.includes(`"${command}"`), `build.rs does not declare ${command}`);
+test('the canvas is the application\'s own page, granted by webview and nothing else', () => {
+  // No server and no port: the canvas is `canvas/index.html` in the webview labelled
+  // `canvas`, so its capability names no remote origin and no window
+  // (`apps/desktop/src/webviews.rs` holds every command to the canvas page itself).
+  const parsed = JSON.parse(capability) as { remote?: unknown; windows?: unknown; webviews?: string[] };
+  assert.equal(parsed.remote, undefined);
+  assert.equal(parsed.windows, undefined);
+  assert.deepEqual(parsed.webviews, ['canvas']);
+  // Every data command the canvas reads its state through is one it calls.
+  for (const command of ['state_subscribe', 'state_next', 'history_list', 'history_ids', 'history_open']) {
+    assert.ok(invoked.includes(command), `shell.ts does not call ${command}`);
   }
-  for (const command of invoked) {
-    assert.ok(
-      !local.permissions.includes(permissionFor(command)),
-      `the boot page does not call "${command}" and must not be granted it`,
-    );
+  // And nothing of the old transport is left in the page.
+  for (const source of [app, shell]) {
+    assert.ok(!source.includes('EventSource'), 'no event stream');
+    assert.ok(!source.includes("'/api/"), 'no server route');
   }
-});
-
-test('the loopback origin is the one the capability grants', () => {
-  // Without this file the canvas is a remote page with no IPC at all, and every feature
-  // in this suite would fail at run time while every test here still passed. N-WP26s:
-  // 127.0.0.1 only — the shell shows the canvas there and nowhere else, and holds every
-  // command to the server's exact port in Rust (`apps/desktop/src/webviews.rs`).
-  const parsed = JSON.parse(capability) as { remote?: { urls?: string[] } };
-  assert.deepEqual(parsed.remote?.urls, ['http://127.0.0.1:*']);
 });
 
 test('the shell is detected and never assumed', () => {

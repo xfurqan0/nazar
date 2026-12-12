@@ -22,8 +22,6 @@ import { DEMO_AGENT_LABELS, DEMO_BRIEFS, DEMO_TASKS, makeDemoState } from '../sr
 import {
   TASK_TEXT_KEY,
   readTaskText,
-  taskQuery,
-  withTaskQuery,
   writeTaskText,
 } from '../src/task-text.ts';
 import { memoryStorage, type StorageLike } from '../src/workspace.ts';
@@ -92,16 +90,6 @@ test('a storage that throws is a canvas that works and forgets', () => {
   assert.doesNotThrow(() => writeTaskText(hostile, true));
 });
 
-test('the query string is the whole protocol, and it is one string', () => {
-  assert.equal(taskQuery(false), '');
-  assert.equal(taskQuery(true), 'task=1');
-  assert.equal(withTaskQuery('/api/events', false), '/api/events');
-  assert.equal(withTaskQuery('/api/events', true), '/api/events?task=1');
-  // A path that already carries a query keeps it. The history routes take
-  // `limit` and `offset`, so a `?` here would have swallowed them.
-  assert.equal(withTaskQuery('/api/history?limit=50', true), '/api/history?limit=50&task=1');
-});
-
 /* ------------------------------------------------------------------ *
  * The page
  * ------------------------------------------------------------------ */
@@ -119,18 +107,20 @@ test('the setting reaches all four places, and they cannot disagree', () => {
   assert.ok(app.includes('let taskText = readTaskText(storage);'), 'read once, at start-up');
   assert.match(app, /measureCards\(sessions, collapsed, \{[\s\S]{0,200}taskText,/);
   assert.match(app, /renderer\.update\([\s\S]{0,400}taskText,\s*\}\)\.bounds;/);
-  assert.ok(app.includes("withTaskQuery('/api/events', taskText)"), 'the stream carries it');
-  assert.ok(app.includes('httpTransport(() => taskText)'), 'so does a history open');
+  assert.ok(app.includes('const wanted = taskText;'), 'the subscription carries it');
+  assert.ok(app.includes('shell.stateSubscribe(wanted)'), 'from its first answer');
+  assert.ok(app.includes('shell.stateNext(cursor, wanted)'), 'to every one after');
+  assert.ok(app.includes('shellTransport(shell, () => taskText)'), 'so does a history open');
 
   // The resize gesture asks the same question, because the minimum width of a
   // card depends on a tree whose nodes are a line taller.
   assert.ok(app.includes('cardMinimumFor(session, metric.collapsed, taskText)'));
 });
 
-test('moving the switch re-opens the stream, because the server decided at subscribe', () => {
-  // The server reads `?task=1` once, when it accepts the subscription, so a
-  // change of mind is a new connection rather than a new frame on the old one.
-  // Leaving the old one open would go on pushing frames of the old shape.
+test('moving the switch subscribes again, and the old subscription stops', () => {
+  // A subscription carries the setting for its whole life, so a change of mind
+  // is a new subscription rather than a new answer on the old one, and the old
+  // loop must stop rather than go on drawing answers of the old shape.
   //
   // N-WP15b: and the last of the four is a whole frame — measure, place, draw —
   // because both card geometries move with the setting now. That frame is
@@ -141,7 +131,7 @@ test('moving the switch re-opens the stream, because the server decided at subsc
     /taskText = next;\s*\n\s*writeTaskText\(storage, taskText\);[\s\S]{0,160}restartStream\(\);\s*\n\s*schedule\(\);/,
     'the switch has to save, reconnect and redraw',
   );
-  assert.ok(app.includes('source.close();'), 'the old stream is closed, not abandoned');
+  assert.ok(app.includes('if (mine !== subscription) return;'), 'the old loop stops, not abandoned');
 });
 
 test('both geometries pay for the line, and both pay through one function', () => {

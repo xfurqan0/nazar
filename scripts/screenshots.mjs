@@ -11,14 +11,14 @@
  *
  * # What it does
  *
- * Builds the canvas, starts `bin/nazar.mjs` on a free port with `--no-open`,
- * drives a headless Chrome over the DevTools protocol through the {@link
- * SCENARIOS} table below, and writes one PNG per row. Every row loads
- * `?demo=1`, so **nothing on the machine taking the shots is read or drawn**:
- * the canvas is built in the browser out of `packages/ui/src/demo.ts`, the
- * history panel out of `demo-history.ts`, and the server's own watchers are
- * never subscribed to — `app.ts` returns before it opens the stream when the
- * URL says `demo=1`.
+ * Builds the canvas, serves the built files on a free port of 127.0.0.1
+ * (`scripts/serve-canvas.mjs`, development only), drives a headless Chrome over
+ * the DevTools protocol through the {@link SCENARIOS} table below, and writes one
+ * PNG per row. Every row loads `?demo=1`, so **nothing on the machine taking the
+ * shots is read or drawn**: the canvas is built in the browser out of
+ * `packages/ui/src/demo.ts` and the history panel out of `demo-history.ts`, and
+ * `app.ts` returns before it asks the application for anything when the URL says
+ * `demo=1`.
  *
  * # Why no Playwright, and no Puppeteer
  *
@@ -107,6 +107,8 @@ import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+
+import { serveCanvas } from './serve-canvas.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '..');
@@ -1230,50 +1232,13 @@ export function freePort() {
 }
 
 /**
- * Start the canvas server and wait for it to say where it is.
- *
- * `--no-open` because a screenshot run has no use for a browser window, and
- * `--no-task-text` because the server must not read a transcript on this
- * machine: every scenario is a demo canvas whose task lines come from
- * `DEMO_TASKS` in the browser, so the flag costs the pictures nothing and
- * removes the one path by which a real sentence could reach one.
- *
- * `env` is laid over the inherited environment. `test/canvas-boot.test.ts`
- * uses it to give the server an empty home, so a test run draws nothing that
- * is on the machine running it.
+ * Serve the built canvas on `port` (`scripts/serve-canvas.mjs`). Every scenario is a demo
+ * canvas (`?demo=1`), which draws synthetic fixtures and asks nobody for data, so nothing
+ * on this machine can reach a picture. `env` is accepted and ignored, for the callers
+ * written when this started a server process.
  */
-export async function startServer(port, env = {}) {
-  const child = spawn(
-    process.execPath,
-    [path.join(REPO, 'bin', 'nazar.mjs'), '--port', String(port), '--no-open', '--no-task-text'],
-    {
-      cwd: REPO,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, NAZAR_UI_DIR: UI_DIR, ...env },
-    },
-  );
-  let output = '';
-  const origin = await new Promise((resolve, reject) => {
-    const timer = setTimeout(
-      () => reject(new Error(`the server did not start in 20 s:\n${output}`)),
-      20000,
-    );
-    const read = (chunk) => {
-      output += chunk;
-      const match = /canvas: (http:\/\/\S+?)\/?\s/.exec(output);
-      if (match !== null) {
-        clearTimeout(timer);
-        resolve(match[1]);
-      }
-    };
-    child.stdout.on('data', read);
-    child.stderr.on('data', read);
-    child.once('exit', (code) => {
-      clearTimeout(timer);
-      reject(new Error(`the server exited with ${code}:\n${output}`));
-    });
-  });
-  return { child, origin };
+export async function startServer(port, _env = {}) {
+  return serveCanvas(port, UI_DIR);
 }
 
 /** Launch a headless browser and hand back its DevTools endpoint. */

@@ -29,9 +29,11 @@ target/
 # A second Cargo target directory, for when CARGO_TARGET_DIR is pointed away from
 # target/ so a long bundler build and a quick "cargo test" do not evict each other.
 target-alt/
+# Staged by an older build for its Node child; `build-desktop.mjs --stage` removes it.
 apps/desktop/resources/
-# N-WP24: xterm.js for the panes page, copied out of node_modules by
-# `node scripts/build-desktop.mjs --stage`, like resources/ above.
+# The canvas, built from packages/ui, and xterm.js and the grid page for the panes page:
+# copied by `node scripts/build-desktop.mjs --stage` into the shell's own assets.
+apps/desktop/shell/canvas/
 apps/desktop/shell/vendor/
 apps/desktop/gen/
 # Written by tauri-build from the command list in apps/desktop/build.rs, on every

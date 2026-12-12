@@ -51,7 +51,6 @@ const MASTER = 'docs/design/icon-04-pixel-bead.svg';
 const MASTER_MONO = 'docs/design/icon-04-pixel-bead-mono.svg';
 const SHIPPED = 'packages/ui/assets/nazar.svg';
 const PAGE = 'packages/ui/web/index.html';
-const BOOT = 'apps/desktop/shell/index.html';
 const TRAY = 'apps/desktop/src/icon.rs';
 
 /** An empty grid of the right shape, ready to be painted into. */
@@ -224,21 +223,6 @@ test("the canvas page's two inline beads are the same drawing", () => {
   for (const layer of BEAD_LAYERS) assert.ok(page.includes(`var(${BEAD_TOKENS[layer]})`));
 });
 
-test("the desktop shell's boot page carries the same drawing, in hexes", () => {
-  const boot = read(BOOT);
-  const hexCode = (fill: string): string | undefined => colourCode(fill.toUpperCase());
-  const layers = pathsIn(boot, 'class="boot__bead"').map(([fill, d]) => {
-    const character = hexCode(fill);
-    assert.ok(character !== undefined, `the boot bead paints a layer with ${fill}`);
-    return [character, d] as [string, string];
-  });
-  assert.deepEqual(gridOfPaths(layers), [...BEAD_GRID]);
-
-  // Hexes rather than tokens, deliberately: the boot page is shown before the canvas's
-  // stylesheet exists and has no theme to read a custom property from.
-  assert.equal(boot.includes('var(--nz-bead'), false, 'the boot page has no theme to read');
-});
-
 test("the tray rasteriser's grid is the same sixteen strings", () => {
   const rust = read(TRAY);
   // From the `= [` that opens the literal, so the `];` inside the type annotation
@@ -256,15 +240,12 @@ test("the tray rasteriser's grid is the same sixteen strings", () => {
 
 test('every bead is sized in whole pixels and rendered crisply', () => {
   const css = read('packages/ui/web/styles.css');
-  const boot = read('apps/desktop/shell/boot.css');
-
   // 22 and 26 were the round bead's sizes and are a cell and a half and a cell and
   // five eighths of one; nothing on the grid may be sized like that again.
   for (const [sheet, name, rule] of [
     [css, 'styles.css', '.nz-bead'],
     [css, 'styles.css', '.nz-quota__bead'],
     [css, 'styles.css', '.nz-empty__bead'],
-    [boot, 'boot.css', '.boot__bead'],
   ] as const) {
     const at = sheet.indexOf(`${rule} {`);
     assert.notEqual(at, -1, `${rule} has no rule in ${name}`);
@@ -332,11 +313,9 @@ test('no round-bead asset is left referenced anywhere', () => {
   for (const file of [
     SHIPPED,
     PAGE,
-    BOOT,
     TRAY,
     'packages/ui/web/quota.ts',
     'packages/ui/web/styles.css',
-    'apps/desktop/shell/boot.css',
     'scripts/render-bead-png.mjs',
     'scripts/render-app-icons.mjs',
   ]) {

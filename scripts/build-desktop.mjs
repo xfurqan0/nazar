@@ -3,14 +3,13 @@
 // Four things have to happen and three of them are easy to forget, which is why this is
 // one script rather than a list in a README:
 //
-// 1. **The npm package is built.** `dist/nazar.mjs` and `dist/web/` are what the shell
-//    ships as resources; they are the published layout, produced by `npm run build`.
-// 2. **They are staged where Tauri can see them.** `bundle.resources` in
-//    `tauri.conf.json` names `resources/server`, a path relative to the crate — and
-//    `tauri-build` checks that it exists while the crate *compiles*, so staging has to
-//    happen before `cargo` runs, not before the bundler runs. Since N-WP24 the same step
-//    copies xterm.js into `apps/desktop/shell/vendor/` for the panes page, and `build.rs`
-//    checks for that the same way (`vendorPanes` below).
+// 1. **The pages are built.** `npm run build` builds the canvas (`packages/ui/dist/web/`)
+//    and the grid page's sources; nothing else of the repository's TypeScript ships.
+// 2. **They are staged where Tauri can see them.** The canvas is copied into
+//    `apps/desktop/shell/canvas/`, beside the panes page, and xterm.js, its WebGL addon and
+//    the bundled grid page into `apps/desktop/shell/vendor/`. `frontendDist` is `shell/`,
+//    whose files are embedded into the binary while the crate *compiles*, so staging has to
+//    happen before `cargo` runs; `build.rs` refuses to compile without them.
 // 3. **The icons exist.** They are generated from `packages/ui/assets/nazar.svg` and
 //    committed, so this only regenerates them on request (`--icons`). Not by
 //    `cargo tauri icon` any more — see the header of `scripts/render-app-icons.mjs`: the
@@ -33,19 +32,19 @@
 //   node scripts/build-desktop.mjs --debug    stage and bundle a debug installer
 //   node scripts/build-desktop.mjs --stage    stage only; no cargo, no bundler
 //   node scripts/build-desktop.mjs --icons    regenerate apps/desktop/icons from the SVG
-//   --skip-npm-build                          trust the dist/ that is already there
+//   --skip-npm-build                          trust the build that is already there
 //   --target <triple>                         cross-compile: x86_64-apple-darwin, …
 //   --bundles <kind…>                         override the config's bundle targets,
 //                                             space or comma separated: `--bundles dmg app`
 
 import { execFileSync } from 'node:child_process';
-import { appendFile, cp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, cp, mkdir, readFile, readdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const crate = path.join(root, 'apps', 'desktop');
-const staged = path.join(crate, 'resources', 'server');
+const canvasStage = path.join(crate, 'shell', 'canvas');
 
 /**
  * The arguments, split into switches and the two that carry values.
@@ -175,69 +174,23 @@ async function bytes(target) {
 }
 
 /**
- * The published package layout, copied into the crate's resources.
- *
- * **It is the layout, not one file.** `dist/nazar.mjs` is a module that *exports* `main`;
- * running it directly loads some declarations and exits with nothing printed, which is
- * exactly what happened the first time this was written. The executable is
- * `bin/nazar.mjs`, and it needs two things beside it: the bundle at `../dist/nazar.mjs`
- * (which is also where `resolveUiDir()` finds `web/`), and a `package.json` one directory
- * up, because the bundle reads its own version out of it. So the shell ships the four
- * pieces npm publishes, in the arrangement npm publishes them in, and starts them the way
- * a terminal would.
- *
- * ```text
- *   resources/server/
- *     package.json          name + version, generated from the root manifest
- *     bin/nazar.mjs         the entry — this is what the shell spawns
- *     dist/nazar.mjs        server + core + canvas maths, one ES module
- *     dist/web/             index.html, bundle.js, styles.css, assets/
- * ```
- *
- * Copied rather than linked. A junction would be less copying and would break the moment
- * somebody built the installer on a machine where `dist/` had been cleaned: the bundler
- * follows what is there when it runs, and a dangling link is a silently empty resource
- * directory.
+ * The canvas, copied into the shell's own assets as `canvas/index.html` and the files beside
+ * it (`bundle.js`, `styles.css`, `assets/`): the application's own page, shown in the
+ * webview labelled `canvas`. Copied rather than linked, so a cleaned `dist/` can never leave
+ * the bundler following a dangling link into a silently empty page.
  */
 async function stage() {
-  const entry = path.join(root, 'bin', 'nazar.mjs');
-  const bundle = path.join(root, 'dist', 'nazar.mjs');
-  const web = path.join(root, 'dist', 'web');
-
-  if (!(await exists(bundle)) || !(await exists(path.join(web, 'index.html')))) {
-    throw new Error('dist/ is not built. Run "npm run build" first, or drop --skip-npm-build.');
+  const web = path.join(root, 'packages', 'ui', 'dist', 'web');
+  if (!(await exists(path.join(web, 'index.html'))) || !(await exists(path.join(web, 'bundle.js')))) {
+    throw new Error('the canvas is not built. Run "npm run build" first, or drop --skip-npm-build.');
   }
-
+  // What an older build staged for its Node child. Nothing reads it any more.
   await rm(path.join(crate, 'resources'), { recursive: true, force: true });
-  await mkdir(path.join(staged, 'bin'), { recursive: true });
-  await mkdir(path.join(staged, 'dist'), { recursive: true });
-  await cp(entry, path.join(staged, 'bin', 'nazar.mjs'));
-  await cp(bundle, path.join(staged, 'dist', 'nazar.mjs'));
-  await cp(web, path.join(staged, 'dist', 'web'), { recursive: true });
-
-  // Only what the bundle reads. Shipping the root manifest would put this repository's
-  // dev dependencies and scripts inside an installer for no reason at all.
-  const manifest = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
-  await writeFile(
-    path.join(staged, 'package.json'),
-    `${JSON.stringify(
-      {
-        name: manifest.name,
-        version: manifest.version,
-        description: manifest.description,
-        license: manifest.license,
-        type: 'module',
-        private: true,
-      },
-      null,
-      2,
-    )}\n`,
-    'utf8',
-  );
-
-  const size = (await bytes(path.join(staged, 'dist', 'nazar.mjs'))) / 1024;
+  await rm(canvasStage, { recursive: true, force: true });
+  await cp(web, canvasStage, { recursive: true });
+  const size = (await bytes(path.join(canvasStage, 'bundle.js'))) / 1024;
   process.stdout.write(
-    `desktop: staged the ${manifest.version} package layout (nazar.mjs ${size.toFixed(1)} KB + web/) into ${path.relative(root, staged)}\n`,
+    `desktop: staged the canvas (bundle.js ${size.toFixed(1)} KB + index.html, styles.css, assets/) into ${path.relative(root, canvasStage)}\n`,
   );
 
   await vendorPanes();
@@ -248,7 +201,7 @@ async function stage() {
  * `node_modules`, and the grid page itself bundled from `packages/panes/web/`, all into the
  * shell's own assets.
  *
- * **Copied, not committed**, for the reason `resources/server` is staged rather than
+ * **Copied, not committed**, for the reason the canvas is staged rather than
  * committed: it is a build product of something the repository already pins —
  * `@xterm/xterm` and `@xterm/addon-webgl` are exact-version **dev** dependencies in the
  * root manifest, locked in `package-lock.json`, and so is `esbuild` — and a half-megabyte

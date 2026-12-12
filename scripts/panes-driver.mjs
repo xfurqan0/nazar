@@ -14,7 +14,7 @@
 // pid recorded under that build whose creation time still matches.
 
 import { execFileSync, spawn } from 'node:child_process';
-import { closeSync, mkdirSync, openSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
 import path from 'node:path';
 
 import { Cdp, evaluate, freePort } from './screenshots.mjs';
@@ -119,6 +119,35 @@ export function endOwn(pid) {
 /* ---- the build ----------------------------------------------------- */
 
 /**
+ * What keeps a build away from this machine's agents: an empty Claude Code and Codex home
+ * under `stores` (unless `env` names its own), and a PATH with every folder holding a
+ * `claude` or a `codex` taken out (unless `env` hands its own PATH), so the data engine's
+ * `claude agents --json` finds nothing to run and a terminal cannot start one by accident.
+ */
+export function agentFreeEnv(stores, env = {}) {
+  const out = {};
+  const named = (name) => Object.keys(env).some((key) => key.toLowerCase() === name.toLowerCase());
+  for (const [name, dir] of [
+    ['CLAUDE_CONFIG_DIR', 'claude'],
+    ['CODEX_HOME', 'codex'],
+  ]) {
+    if (named(name)) continue;
+    const at = path.join(stores, dir);
+    mkdirSync(at, { recursive: true });
+    out[name] = at;
+  }
+  if (!named('PATH')) {
+    const key = Object.keys(process.env).find((k) => k.toLowerCase() === 'path') ?? 'Path';
+    const agents = ['claude.exe', 'claude.cmd', 'claude.ps1', 'codex.exe', 'codex.cmd', 'codex.ps1'];
+    out[key] = (process.env[key] ?? '')
+      .split(';')
+      .filter((dir) => dir.trim() !== '' && !agents.some((name) => existsSync(path.join(dir, name))))
+      .join(';');
+  }
+  return out;
+}
+
+/**
  * Start the build hidden, with a throwaway `NAZAR_HOME` under `scratch` and WebView2's
  * DevTools on a free port, and connect to it.
  *
@@ -135,6 +164,10 @@ export async function launch(exe, scratch, name, extraArgs, { cwd = scratch, env
   const port = await freePort();
   const home = path.join(scratch, `home-${homeName}`);
   mkdirSync(home, { recursive: true });
+  // The data engine reads a throwaway store unless the caller names one, and finds no real
+  // agent on PATH unless the caller hands it a PATH: nothing on this machine is read, and
+  // `claude agents --json` is never the real one (`agentFreeEnv`).
+  const isolated = agentFreeEnv(path.join(scratch, `stores-${homeName}`), env);
   const outFile = path.join(scratch, `${name}.out.txt`);
   const errFile = path.join(scratch, `${name}.err.txt`);
   const out = openSync(outFile, 'w');
@@ -143,6 +176,7 @@ export async function launch(exe, scratch, name, extraArgs, { cwd = scratch, env
     cwd,
     env: {
       ...inherited,
+      ...isolated,
       NAZAR_HOME: home,
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
       ...env,
@@ -213,7 +247,7 @@ export async function switchShown(app, canvas, timeout = 20000) {
   return false;
 }
 
-export const isCanvas = (url) => /^http:\/\/127\.0\.0\.1:\d+\//u.test(url);
+export const isCanvas = (url) => /^https?:\/\/tauri\.localhost\/canvas\/index\.html/u.test(url);
 export const isPanes = (url) => /^https?:\/\/tauri\.localhost\/panes\.html/u.test(url);
 
 /** Call a command from a page, as data: `{ ok, value }` or `{ ok: false, error }`. */

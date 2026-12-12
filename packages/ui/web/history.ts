@@ -41,8 +41,8 @@ import {
   groupByProject,
   shortSessionId,
 } from '../src/history-view.ts';
-import { withTaskQuery } from '../src/task-text.ts';
 import { clear, html, setClass, setText } from './dom.ts';
+import type { Shell } from './shell.ts';
 
 /** Sessions asked for in one page. More pages are appended on demand. */
 const PAGE_SIZE = 200;
@@ -94,36 +94,36 @@ export interface HistoryPanelOptions {
 }
 
 /**
- * Fetch over the local server. The only network this page ever does.
+ * The history over the application's data commands (`apps/desktop/src/data.rs`).
  *
  * N-WP15a: `taskText` is asked at each call rather than captured once, because
  * the switch can be thrown while the drawer is open — and a frozen session
  * opened after it was thrown has to answer the way the live canvas does. The
  * *listing* deliberately does not carry it: a listing is `readdir` and `stat`
  * and opens no transcript, so there is no task in one to ask for.
+ *
+ * `not-found` is the old 404 and opens nothing; `unavailable` (the old 503) is
+ * a rejection, which the panel shows as a store that could not be read. A
+ * signal cannot stop a command in flight, so an aborted open is dropped on
+ * arrival, which the panel already does for every stale answer.
  */
-export function httpTransport(taskText: () => boolean = () => false): HistoryTransport {
+export function shellTransport(shell: Shell, taskText: () => boolean = () => false): HistoryTransport {
   return {
     list: async (limit, offset = 0) => {
-      const response = await fetch(`/api/history?limit=${limit}&offset=${offset}`);
-      if (!response.ok) throw new Error(`history list failed: ${response.status}`);
-      return (await response.json()) as HistoryListPage;
+      const answer = await shell.historyList<HistoryListPage>(limit, offset);
+      if (!answer.ok) throw new Error(`history list failed: ${answer.error}`);
+      return answer.value;
     },
-    open: async (sessionId, signal) => {
-      const response = await fetch(
-        withTaskQuery(`/api/history/${encodeURIComponent(sessionId)}`, taskText()),
-        {
-          ...(signal === undefined ? {} : { signal }),
-        },
-      );
-      if (response.status === 404) return undefined;
-      if (!response.ok) throw new Error(`history open failed: ${response.status}`);
-      return (await response.json()) as History;
+    open: async (sessionId) => {
+      const answer = await shell.historyOpen<History>(sessionId, taskText());
+      if (answer.ok) return answer.value;
+      if (answer.error === 'not-found') return undefined;
+      throw new Error(`history open failed: ${answer.error}`);
     },
     ids: async () => {
-      const response = await fetch('/api/history/ids');
-      if (!response.ok) throw new Error(`history ids failed: ${response.status}`);
-      const body = (await response.json()) as { sessionIds?: unknown };
+      const answer = await shell.historyIds<{ sessionIds?: unknown }>();
+      if (!answer.ok) throw new Error(`history ids failed: ${answer.error}`);
+      const body = answer.value;
       // A shape we do not recognise is not an empty store: answering with `[]`
       // here would tell the canvas that every session it remembers is gone.
       if (!Array.isArray(body.sessionIds)) {
@@ -132,6 +132,16 @@ export function httpTransport(taskText: () => boolean = () => false): HistoryTra
       return body.sessionIds.filter((id): id is string => typeof id === 'string');
     },
   };
+}
+
+/**
+ * No application to ask: a page opened outside it (a test, a static preview) has
+ * no store. Every call rejects, which the panel shows as a store that could not
+ * be read, and which prunes nothing.
+ */
+export function absentTransport(): HistoryTransport {
+  const none = (): Promise<never> => Promise.reject(new Error('no application to ask'));
+  return { list: none, open: none, ids: none };
 }
 
 export class HistoryPanel {
