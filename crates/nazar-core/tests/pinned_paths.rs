@@ -1,5 +1,5 @@
-//! Every home-relative path this crate names is documented: the Rust side of
-//! `packages/core/test/pinned-paths.test.ts`'s central check.
+//! Every home-relative path this crate names is documented (the check
+//! `packages/core/test/pinned-paths.test.ts` made while the TypeScript engine existed).
 //!
 //! A string literal in `src/` that starts with `~/.claude`, `~/.nazar` or `~/.codex` must
 //! appear inside some backticked span of `docs/pinned-internal-formats.md` (by substring,

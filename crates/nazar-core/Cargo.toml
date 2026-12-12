@@ -14,8 +14,9 @@ missing_docs = "warn"
 
 [features]
 default = []
-# `Deserialize` on the model types, for the differential oracle and for tests that build a
-# snapshot from JSON. Off in the shipped build on purpose: a reader must build its values
+# `Deserialize` on the model types, for a test that wants to build a snapshot from JSON. (It
+# served the differential oracle while the TypeScript engine was the reference; that is gone
+# with the TypeScript.) Off in the shipped build on purpose: a reader must build its values
 # from a closed field list (`PORTING.md`), never by deserialising a source file into a
 # model type, and a derive that is not compiled in cannot be reached for by mistake.
 deserialize = []
@@ -59,7 +60,3 @@ libc = "0.2"
 [target.'cfg(windows)'.dependencies.windows-sys]
 version = "0.61"
 features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading"]
-
-[[example]]
-name = "oracle"
-required-features = ["deserialize"]

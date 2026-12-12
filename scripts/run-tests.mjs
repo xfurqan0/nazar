@@ -10,10 +10,9 @@
  * ```
  *
  * `npm run --workspaces` stops at the first workspace that fails, and `&&` then
- * stops before the repository-wide gates. So a single broken assertion in
- * `packages/core` meant the licence check, the fixture scan, the no-writes gate,
- * the Hermes column check and the packaging check did not run at all — and
- * nothing said so. The run ended with one failure on screen and four silent
+ * stops before the repository-wide gates. So a single broken assertion in one
+ * workspace meant the licence check, the fixture scan, the no-writes gate and the
+ * packaging check did not run at all — and nothing said so. The run ended with one failure on screen and four silent
  * skips behind it. That was never a decision; it is what `&&` does.
  *
  * Every suite now runs, whatever the ones before it did, and the summary at the
@@ -48,7 +47,6 @@ export const ROOT_TESTS = [
   'test/licenses.test.ts',
   'test/binary-paths.test.ts',
   'test/no-writes.test.ts',
-  'test/hermes-columns.test.ts',
   'test/packaging.test.ts',
   'test/test-runner.test.ts',
   'test/canvas-boot.test.ts',

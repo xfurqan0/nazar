@@ -241,7 +241,7 @@ export interface EmptyDiagnosis {
   readonly wrapper: boolean;
 }
 
-/** One state frame (`WireState`): what `/api/state` answers and each stream frame carries. */
+/** One state (`WireState`): what `state_subscribe` and `state_next` carry. */
 export interface StateSnapshot {
   /** Epoch ms the snapshot was built. The canvas ages everything from it. */
   readonly generatedAt: number;

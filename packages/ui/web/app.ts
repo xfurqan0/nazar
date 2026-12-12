@@ -3124,7 +3124,7 @@ function start(): void {
    * transcripts every session past the 200th counted as "no longer has", and
    * its card position, its size, its tab membership and the name typed on it
    * were deleted while the session itself sat openable in the drawer two clicks
-   * away. The decision now comes from `/api/history/ids`, which is unpaged, and
+   * away. The decision now comes from `history_ids`, which is unpaged, and
    * it is not made at all if that request fails: `prune` is never called,
    * `pruned` stays false, and the next frame tries again. Forgetting nothing is
    * always recoverable; forgetting the wrong thing is not.

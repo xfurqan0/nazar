@@ -23,7 +23,7 @@ import { ancestorPaths, folderName, pathIsInside } from '../src/projects.ts';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const webDir = path.join(here, '..', 'web');
 const srcDir = path.join(here, '..', 'src');
-const serverDir = path.join(here, '..', '..', 'server', 'src');
+const wireDir = path.join(here, '..', '..', '..', 'crates', 'nazar-core', 'src');
 
 const html = readFileSync(path.join(webDir, 'index.html'), 'utf8');
 const css = readFileSync(path.join(webDir, 'styles.css'), 'utf8');
@@ -32,7 +32,8 @@ const canvas = readFileSync(path.join(webDir, 'canvas.ts'), 'utf8');
 const tabbar = readFileSync(path.join(webDir, 'tabbar.ts'), 'utf8');
 const panel = readFileSync(path.join(webDir, 'projects.ts'), 'utf8');
 const projects = readFileSync(path.join(srcDir, 'projects.ts'), 'utf8');
-const snapshot = readFileSync(path.join(serverDir, 'snapshot.ts'), 'utf8');
+// The wire the canvas receives is shaped in Rust now (`nazar_core::wire`).
+const snapshot = readFileSync(path.join(wireDir, 'wire.rs'), 'utf8');
 
 test('the page carries the three controls WP4g and N-WP11 wire up', () => {
   for (const id of ['projects', 'sessions', 'rename']) {
@@ -158,13 +159,13 @@ test('the sidebar never prints a number nobody measured', () => {
  * it rather than on a new field, so the guarantee is structural: every string a
  * project puts on screen is a substring of one the card was already drawing.
  *
- * These two tests are what keeps that true. The first says the server did not
+ * These two tests are what keeps that true. The first says the wire did not
  * grow a second path field to make matching easier; the second says everything
  * the browser derives is cut from the redacted one.
  */
 test('no full working directory was added to the wire for projects', () => {
   assert.ok(
-    snapshot.includes('out.cwd = redact(session.cwd, options)'),
+    snapshot.includes('cwd: redact_opt(session.cwd.as_ref(), options),'),
     'the only cwd on the wire is still the redacted one',
   );
   assert.doesNotMatch(

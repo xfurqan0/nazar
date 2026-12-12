@@ -1,8 +1,19 @@
 # Porting `packages/core` to `nazar-core`
 
-The short version of the conventions in `src/lib.rs`, for whoever ports the next module.
-The TypeScript in `packages/core` and `packages/server` stays the oracle until the shell
-calls this crate in-process; do not change it, test against it.
+**The port is finished, and the TypeScript is gone.** `packages/core` and `packages/server`
+were removed once the desktop application ran this crate in-process (`src/engine.rs`,
+`apps/desktop/src/data.rs`) and an end-to-end comparison on one throwaway home — the old
+Node server's `/api/state` and `/api/history*` against the application's commands — was
+exact once the clock stamps were set aside (`docs/PROJECT.md` §8). With the oracle went the
+differential check: `scripts/core-differential*.mjs` and `examples/oracle*` compared every
+generated case through both implementations, and there is nothing left to compare against.
+Its last run, the join included, was 57,652 cases with zero differences. The tests below
+stay; they are the TypeScript's tests, carried over under the same names.
+
+This file is kept as the record of the port: the conventions every module follows, what each
+lane carried over, and every place the Rust differs from the TypeScript on purpose. A
+TypeScript path named here (`packages/core/src/…`) is the file as it was in the repository
+before its removal, in the history before `git log` shows `packages/core` gone.
 
 ## Who ports what
 
@@ -95,9 +106,9 @@ Fixtures: `Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures")` (`suppo
 differential (9,000 cases at scale 1 through `Date.parse`, `readStamp`, Codex `stamp()` and
 `readResetsAt`).
 
-`scripts/core-differential.mjs` runs the TypeScript and `examples/oracle.rs` on the same
-generated cases (27,500 at scale 1) and compares them exactly; it is the check to extend
-when a lane adds a pure function with a TypeScript twin.
+`scripts/core-differential.mjs` ran the TypeScript and `examples/oracle.rs` on the same
+generated cases (27,500 at scale 1 for lane F) and compared them exactly. Both were removed
+with the TypeScript.
 
 ## Deliberate differences from the TypeScript
 
@@ -112,7 +123,10 @@ when a lane adds a pure function with a TypeScript twin.
   of these files emits one. The differential counts how many such strings V8 would read.
 - **No `host`, no `hermes`.**
 - **Liveness is defined per OS** (`liveness.rs`), not inherited from libuv.
-- **Poll-only.** No watcher crate is linked; the `poll::WatchFactory` seam is where one goes.
+- **Poll-only by default.** No watcher crate is linked unless the `watch` feature is on; the
+  desktop application turns it on and plugs `watch::NotifyWatches` into the
+  `poll::WatchFactory` seam, which brings a change to the canvas in about 170 ms (100 ms
+  debounce, 60 ms coalescing) where the poll floor alone takes up to 2 s.
 - **Paths are joined, not normalised** (`PathBuf::join` keeps `..`); the same files are
   opened, and these paths never reach the canvas.
 - **`serde_json` limits:** `1e400` is an error rather than `Infinity`, and nesting stops at

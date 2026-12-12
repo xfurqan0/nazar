@@ -1,8 +1,10 @@
-//! "Nazar writes nothing" for this crate: the Rust twin of `test/no-writes.test.ts`.
+//! "Nazar writes nothing of yours": the gate over everything that reads the agents' stores.
 //!
-//! A static gate, like the original: it reads every source file under `src/` — unit tests
-//! included, which is why a test that needs files lives under `tests/` — and fails on any
-//! API that could create, modify, move or delete a file. A runtime test would prove that
+//! A static gate: it reads every source file under this crate's `src/` — unit tests
+//! included, which is why a test that needs files lives under `tests/` — and the desktop
+//! application's one other reader of them, `apps/desktop/src/titles.rs` (the jump's session
+//! titles, up to its test module), and fails on any API that could create, modify, move or
+//! delete a file. A runtime test would prove that
 //! one code path did not write; this proves that none of them can.
 //!
 //! Comment lines are skipped, so a doc comment may name what it refuses to do.
@@ -86,6 +88,20 @@ fn no_source_names_a_filesystem_write_api() {
         "this crate writes nothing, anywhere; these lines could:\n{}",
         found.join("\n")
     );
+}
+
+/// The desktop application's own reader of `~/.claude`: session files and the tail of a
+/// transcript, for the jump's titles. Its unit tests write scratch files, so the gate reads
+/// it up to its test module.
+#[test]
+fn the_shells_session_title_reader_names_no_write_api_either() {
+    let file =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/desktop/src/titles.rs");
+    let text = std::fs::read_to_string(&file).expect("apps/desktop/src/titles.rs");
+    let shipped = text.split("\n#[cfg(test)]").next().unwrap_or_default();
+    assert!(shipped.len() > 1000, "the split found no code");
+    let found = violations(shipped, &patterns());
+    assert!(found.is_empty(), "titles.rs could write: {found:?}");
 }
 
 #[test]

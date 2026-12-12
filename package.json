@@ -1,19 +1,8 @@
 {
-  "name": "@xfurqan0/nazar",
+  "name": "nazar-pages",
   "version": "0.2.0",
-  "description": "Nazar keeps a watchful eye on your agents: a local monitoring canvas for AI coding agents.",
-  "keywords": [
-    "claude",
-    "claude-code",
-    "agents",
-    "subagents",
-    "monitoring",
-    "observability",
-    "canvas",
-    "tokens",
-    "cli",
-    "local-first"
-  ],
+  "private": true,
+  "description": "Nazar's two pages, the canvas and the terminals' grid, and their tests. The application is apps/desktop; nothing here is published.",
   "license": "MIT",
   "author": "Furkan Yıldız",
   "homepage": "https://github.com/xfurqan0/nazar#readme",
@@ -28,34 +17,17 @@
   "engines": {
     "node": ">=22"
   },
-  "bin": {
-    "nazar": "bin/nazar.mjs"
-  },
-  "files": [
-    "bin",
-    "dist",
-    "CHANGELOG.md"
-  ],
-  "publishConfig": {
-    "access": "public"
-  },
   "workspaces": [
-    "packages/core",
-    "packages/server",
     "packages/ui",
     "packages/panes"
   ],
   "scripts": {
-    "build": "tsc --build && node packages/ui/build.mjs && node scripts/build-package.mjs",
-    "build:package": "node scripts/build-package.mjs",
+    "build": "tsc --build && node packages/ui/build.mjs",
     "clean": "tsc --build --clean",
     "typecheck": "tsc --project tsconfig.typecheck.json && tsc --project packages/ui/web/tsconfig.json && tsc --project packages/ui/test/dom/tsconfig.json && tsc --project packages/panes/web/tsconfig.json",
     "test": "node scripts/run-tests.mjs",
-    "smoke": "node scripts/pack-smoke.mjs",
     "screenshots": "node scripts/screenshots.mjs",
-    "tour": "node scripts/tour.mjs",
-    "prepack": "npm run build && npm run build:package",
-    "start": "node bin/nazar.mjs"
+    "tour": "node scripts/tour.mjs"
   },
   "devDependencies": {
     "@lobehub/icons-static-png": "1.97.0",

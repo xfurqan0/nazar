@@ -1,7 +1,7 @@
 /**
  * N-WP20: the sentences an empty canvas shows.
  *
- * The server's half is asserted in `packages/core/test/state.test.ts`, against
+ * The engine's half is asserted in `crates/nazar-core/tests/state.rs`, against
  * a real sessions directory: three arrangements of disk, three verdicts. This
  * is the other half — the verdict turned into the two lines a person reads —
  * and the property that matters is that the three are *different*. A mapping

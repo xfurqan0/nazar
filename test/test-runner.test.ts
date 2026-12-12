@@ -3,9 +3,9 @@
  *
  * The old `npm test` was `npm run test --workspaces && node --test test/…`, and
  * both halves of that line stop early: `--workspaces` at the first workspace
- * that fails, `&&` at the first non-zero exit. A failing assertion in
- * `packages/core` therefore skipped `packages/server`, `packages/ui` and all
- * five repository gates without a word about having done so. It was measured on
+ * that fails, `&&` at the first non-zero exit. A failing assertion in the
+ * first workspace therefore skipped every workspace after it and all the
+ * repository gates without a word about having done so. It was measured on
  * a Linux machine where one gate was firing: the run reported one failure, and
  * seventy-one tests nobody had run.
  *

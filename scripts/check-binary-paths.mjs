@@ -94,7 +94,7 @@ export const RULES = [
 /**
  * Is this byte position inside a longer word?
  *
- * The lesson `packages/core/test/history-leak.test.ts` learned the hard way: an account
+ * The lesson the history leak test (`crates/nazar-core/tests/history_leak.rs`) learned the hard way: an account
  * name checked with `includes` fires on every longer name that contains it, and a project
  * directory called `adaOS` is not the account `ada`. A match is only a match when neither
  * side of it is a letter, a digit **or an underscore** — the last one measured on a CI
