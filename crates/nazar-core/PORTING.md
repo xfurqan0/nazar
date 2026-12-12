@@ -247,3 +247,38 @@ stores and prints hashes and counts only.
 `project_settings::CAPTURE_GRACE_MS` gates the blocked-capture verdict. Each reader is a
 `poll::Refresh` with `shared()` (the last pass behind a mutex) and `subscribe()` (a channel
 that receives a pass that changed what is drawn; the first pass always does).
+
+## The join: `state`
+
+`state` is `state.ts`: the registry's view, one tree per session with a real id and a cwd,
+the captures, `limits.json`, Codex and the project probe, joined into one `StateSnapshot`.
+The readers run on their own pollers; the join reads what each shares and drains one
+channel of `StateEvent`s (a registry change, a tree snapshot, "a source moved") on one
+thread, so the TypeScript's ordering holds: an ended session is announced before its tree
+is stopped, and a publish follows 60 ms after the first change since the last one
+(`NazarState::run`).
+
+| TypeScript file | TS tests | Rust tests covering them | Not here, and where |
+|---|---|---|---|
+| `core/test/state.test.ts` | 11 | 11 (10 in `tests/state.rs`, `projectDirFor` in `state::tests`), +3 extra | |
+| `core/test/state-endings.test.ts` | 4 | 4 (`tests/state_endings.rs`) | |
+| `core/test/state-quota.test.ts` | 14 | 14 (`tests/state_quota.rs`) | |
+
+**Deliberate differences:**
+
+- **The project probe** runs synchronously after the snapshot is built, not fired before
+  it; its answer reaches the next publish either way.
+- **A tree's first pass** is run by the factory that builds it, and its snapshot handed back
+  with the link (`StartedTree::first`); the TypeScript's start could publish before a tree
+  the registry's first change had started was read, which settles 60 ms later.
+- **A late snapshot from a replaced tree** (a session that went and came back under one
+  id) is ignored by generation; the TypeScript wrote it into the old, detached record.
+
+**The differential** gains a `join` op (`scripts/core-differential-lane-a.mjs`,
+`examples/oracle_parts/join.rs`): 150 generated homes at scale 1 — session files (some
+malformed, some sharing a session id, some without one or without a cwd), the transcripts
+their sessions name under the slug of each cwd, a capture directory and a `limits.json`
+sometimes — joined once at a fixed clock with a liveness answer per pid, compared as exact
+wire text. `lastSeenAt` is set to the case's clock on the TypeScript side, where it is the
+registry's own `Date.now()`. Codex reaches the snapshot through `CodexSession::to_view`,
+which lane B's `b-codex-store` already compares as wire text.

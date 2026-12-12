@@ -137,11 +137,15 @@ fn run(case: &Value) -> Result<Value, String> {
         )?))),
         // Lane A: Claude live sessions and history (`oracle_parts/lane_a.rs`).
         op if lane_a::OPS.contains(&op) => lane_a::run(op, case)?,
+        // The join (`oracle_parts/join.rs`).
+        op if join::OPS.contains(&op) => join::run(op, case)?,
         other => return Err(format!("unknown op {other}")),
     })
 }
 
 // Lane A.
+#[path = "oracle_parts/join.rs"]
+mod join;
 #[path = "oracle_parts/lane_a.rs"]
 mod lane_a;
 

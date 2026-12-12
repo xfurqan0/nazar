@@ -631,6 +631,139 @@ export function laneA(h) {
     },
   };
 
+  /*
+   * The join (`state.ts` against `nazar_core::state`): a generated home — session files,
+   * the transcripts their sessions name, sometimes a capture directory and a `limits.json` —
+   * joined once at a fixed clock with no agents command, compared as the exact wire text.
+   * `lastSeenAt` is the registry's own `Date.now()` in the TypeScript, which no option
+   * reaches, so it is set to the case's clock before the text is made; every other field is
+   * compared as produced. Codex is joined by `CodexSession::to_view`, compared in lane B.
+   */
+  const CWDS = ['C:/proj/nazar', 'C:\\Users\\example\\work', 'D:/\u03a9/repo', 'C:/proj/nazar/sub', '/home/example/x'];
+  function sessionBody(pid, ids, now) {
+    const body = {};
+    const set = (key, p, make) => {
+      if (chance(p)) body[key] = make();
+    };
+    // A pid no process can have is refused by design and measured by `session-file`.
+    body.pid = pid;
+    set('sessionId', 0.85, () => pick(ids));
+    set('cwd', 0.9, () => pick(CWDS));
+    set('kind', 0.8, () => pick(['interactive', 'background', short()]));
+    set('name', 0.6, () => pick([() => `session-${run(3)}`, short, () => prose()])());
+    set('status', 0.95, () => pick(['busy', 'idle', 'waiting', 'thinking', 3]));
+    set('startedAt', 0.85, () => (chance(0.9) ? now - int(0, 600_000) : pick(['x', -1])));
+    set('updatedAt', 0.85, () => now - int(0, 60_000));
+    set('statusUpdatedAt', 0.6, () => now - int(0, 60_000));
+    set('version', 0.8, () => pick(['2.1.263', short()]));
+    return pick([() => JSON.stringify(body), () => JSON.stringify(body), () => JSON.stringify(body), () => '{ not json'])();
+  }
+  function captureText(sessionId, now) {
+    const payload = {};
+    if (chance(0.7)) payload.effort = { level: pick(['low', 'medium', 'high', 'xhigh', short()]) };
+    if (chance(0.7)) payload.model = { id: pick(MODELS), display_name: pick(['Fable 5.1', 'Opus 5', short()]) };
+    if (chance(0.7)) payload.cost = { total_cost_usd: pick([() => rnd3(), () => 0, () => '1'])() };
+    if (chance(0.7)) payload.context_window = { used_percentage: int(0, 100), context_window_size: pick([200_000, 1_000_000]), total_input_tokens: int(0, 1e6) };
+    if (chance(0.5)) payload.rate_limits = { five_hour: { used_percentage: int(0, 100), resets_at: int(1.7e9, 1.9e9) }, seven_day: { used_percentage: int(0, 100), resets_at: int(1.7e9, 1.9e9) } };
+    const doc = {
+      schemaVersion: chance(0.95) ? 1 : 2,
+      updatedAt: chance(0.9) ? new Date(now - int(0, 200_000)).toISOString() : short(),
+      wrapper: 'nazar-statusline/0.1.0',
+      sessionId,
+      payload,
+    };
+    return chance(0.95) ? JSON.stringify(doc) : '{ not json';
+  }
+  const rnd3 = () => Math.round(Math.random() * 1e6) / 1e3;
+  function limitsText(now) {
+    const window = () => ({
+      percent: pick([() => int(0, 100), () => 12.5, () => undefined])(),
+      resetsAt: new Date(now + int(0, 6e8)).toISOString(),
+      windowMinutes: pick([300, 10_080]),
+      state: pick(['ok', 'ok', 'stale', 'error', 'future']),
+    });
+    const doc = {
+      schemaVersion: chance(0.95) ? 1 : 7,
+      updatedAt: new Date(now - int(0, 100_000)).toISOString(),
+      providers: {
+        claude: { configured: chance(0.8), plan: 'max_20x', source: 'endpoint', windows: { five_hour: window(), seven_day: window() } },
+        ...(chance(0.6) ? { codex: { configured: true, plan: 'plus', windows: { primary: window(), secondary: window() } } } : {}),
+      },
+    };
+    return chance(0.9) ? JSON.stringify(doc) : '[]';
+  }
+
+  ops.join = {
+    count: 150,
+    mixed: true,
+    disk: true,
+    make: () => {
+      dirs += 1;
+      const home = path.join(root, `home-${dirs}`);
+      const now = 1_788_800_000_000 + int(0, 1e9);
+      const sessionsDir = path.join(home, 'sessions');
+      const projectsDir = path.join(home, 'projects');
+      const ids = Array.from({ length: int(1, 4) }, () => `00000000-0000-4000-8000-${run(12, '0123456789')}`);
+      const pids = [...new Set(Array.from({ length: int(0, 5) }, () => int(1000, 99_999)))];
+      if (chance(0.95)) {
+        fs.mkdirSync(sessionsDir, { recursive: true });
+        for (const pid of pids) write(path.join(sessionsDir, `${pid}.json`), sessionBody(pid, ids, now));
+        if (chance(0.1)) write(path.join(sessionsDir, `${int(1, 999)}.abc.key`), 'never read');
+      }
+      for (const id of ids) {
+        const cwd = pick(CWDS);
+        for (const one of chance(0.5) ? CWDS : [cwd]) {
+          if (chance(0.6)) sessionOnDisk(path.join(projectsDir, core.projectSlugFor(one)), id, pool());
+        }
+      }
+      const c = { sessionsDir, projectsDir, now, alive: pids.filter(() => chance(0.7)), taskText: chance(0.5), home: pick(HOMES), task: chance(0.5) };
+      if (chance(0.6)) {
+        c.capturesDir = path.join(home, 'statusline');
+        fs.mkdirSync(c.capturesDir, { recursive: true });
+        for (const id of ids) if (chance(0.6)) write(path.join(c.capturesDir, `${id}.json`), captureText(id, now));
+        if (chance(0.2)) write(path.join(c.capturesDir, 'chain.json'), '{"command":"x"}');
+        if (chance(0.1)) write(path.join(c.capturesDir, `${run(8)}.json`), captureText(undefined, now));
+      }
+      if (chance(0.5)) {
+        c.limitsFile = path.join(home, 'limits.json');
+        if (chance(0.85)) write(c.limitsFile, limitsText(now));
+      }
+      return c;
+    },
+    tsAsync: async (c) => {
+      const registry = new core.SessionRegistry({
+        sessionsDir: c.sessionsDir,
+        watch: false,
+        runAgents: null,
+        isAlive: (pid) => c.alive.includes(pid),
+      });
+      const state = new core.NazarState({
+        registry,
+        projectsDir: c.projectsDir,
+        captures: c.capturesDir === undefined ? null : new core.StatuslineCaptures({ dir: c.capturesDir, watch: false }),
+        limits: c.limitsFile === undefined ? null : new core.LimitsWatcher({ file: c.limitsFile, watch: false }),
+        codex: null,
+        statusLines: null,
+        coalesceMs: 1e9,
+        now: () => c.now,
+        createTree: (session, projectDir) =>
+          new core.SessionTreeWatcher({ sessionId: session.id, projectDir, watch: false, pollIntervalMs: 1e9, taskText: c.taskText, now: () => c.now }),
+      });
+      await state.start();
+      // `start()` awaits only the trees its own sync started; the registry's first change
+      // started them a moment earlier without waiting. Let every first pass land, as the
+      // coalesced publish 60 ms later would, and publish once settled.
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      const s = state.publish();
+      const trees = state.trees?.size;
+      const sessionFiles = registry.sessionFiles;
+      state.stop();
+      const wire = snapshot.toWireState(s, wireOptions(c));
+      for (const session of wire.sessions) if ('lastSeenAt' in session) session.lastSeenAt = c.now;
+      return { wire, meta: { trees, sessionFiles } };
+    },
+  };
+
   for (const spec of Object.values(ops)) {
     if (spec.tsAsync !== undefined) {
       spec.ts = (c) => {

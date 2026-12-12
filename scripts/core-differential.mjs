@@ -1773,6 +1773,12 @@ for (const difference of differences) {
   const already = shown.get(difference.op) ?? 0;
   if (already >= 2) continue;
   shown.set(difference.op, already + 1);
-  process.stdout.write(`\n#${difference.index} ${difference.op}\n  case: ${JSON.stringify(difference.case).replaceAll(tmp, '<tmp>').slice(0, 600)}\n  ts:   ${JSON.stringify(difference.typescript).slice(0, 600)}\n  rust: ${JSON.stringify(difference.rust).slice(0, 600)}\n`);
+  // Where the two first part, which in a long wire text is rarely inside the first 600.
+  const tsText = JSON.stringify(difference.typescript) ?? '';
+  const rustText = JSON.stringify(difference.rust) ?? '';
+  let at = 0;
+  while (at < tsText.length && tsText[at] === rustText[at]) at += 1;
+  const from = Math.max(0, at - 200);
+  process.stdout.write(`\n#${difference.index} ${difference.op}\n  case: ${JSON.stringify(difference.case).replaceAll(tmp, '<tmp>').slice(0, 600)}\n  ts:   ${tsText.slice(0, 600)}\n  rust: ${rustText.slice(0, 600)}\n  first difference at ${at}:\n    ts:   …${tsText.slice(from, at + 200)}\n    rust: …${rustText.slice(from, at + 200)}\n`);
 }
 process.exit(totalDifferent === 0 && laneB.different === 0 ? 0 : 1);
