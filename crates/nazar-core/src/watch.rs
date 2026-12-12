@@ -17,7 +17,10 @@
 //! **What counts as a change.** Anything but an access: on Linux a reader opening a file is
 //! itself an inotify event, and a watch that heard its own reads would make the poller
 //! re-read forever. An event names paths; it wakes a target when a path *is* the target or
-//! sits directly inside it (a directory target hears its entries).
+//! sits directly inside it (a directory target hears its entries). A target is compared both
+//! as it was given and as the filesystem resolves it, because FSEvents reports resolved paths
+//! (`/private/var/…` for a target under `/var/…` on macOS) while ReadDirectoryChangesW and
+//! inotify report the path as it was watched.
 //!
 //! Read-only: `notify` opens nothing for writing, and this module asks it for nothing but
 //! events.
@@ -32,7 +35,22 @@ use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::poll::{WatchCallback, WatchEvent, WatchFactory, WatchHandle};
 
-type Callbacks = HashMap<PathBuf, Vec<(u64, WatchCallback)>>;
+/// One target: the path as given, the path as resolved (when it resolves to another), and
+/// the readers holding it.
+#[derive(Default)]
+struct Target {
+    resolved: Option<PathBuf>,
+    held: Vec<(u64, WatchCallback)>,
+}
+
+impl Target {
+    fn concerns(&self, given: &Path, path: &Path) -> bool {
+        let is = |target: &Path| path == target || path.parent() == Some(target);
+        is(given) || self.resolved.as_deref().is_some_and(is)
+    }
+}
+
+type Callbacks = HashMap<PathBuf, Target>;
 
 struct Inner {
     /// Created on the first target, so a process that never watches starts no thread.
@@ -58,12 +76,8 @@ impl Inner {
             let targets = lock(&self.targets);
             targets
                 .iter()
-                .filter(|(target, _)| {
-                    paths
-                        .iter()
-                        .any(|path| path == *target || path.parent() == Some(target.as_path()))
-                })
-                .flat_map(|(_, callbacks)| callbacks.iter().map(|(_, callback)| callback.clone()))
+                .filter(|(given, target)| paths.iter().any(|path| target.concerns(given, path)))
+                .flat_map(|(_, target)| target.held.iter().map(|(_, callback)| callback.clone()))
                 .collect()
         };
         for callback in wake {
@@ -74,11 +88,11 @@ impl Inner {
     fn remove(&self, target: &Path, id: u64) {
         let last = {
             let mut targets = lock(&self.targets);
-            let Some(list) = targets.get_mut(target) else {
+            let Some(entry) = targets.get_mut(target) else {
                 return;
             };
-            list.retain(|(held, _)| *held != id);
-            let last = list.is_empty();
+            entry.held.retain(|(held, _)| *held != id);
+            let last = entry.held.is_empty();
             if last {
                 targets.remove(target);
             }
@@ -164,11 +178,17 @@ impl WatchFactory for NotifyWatches {
         }
         let inner = &self.inner;
         let id = inner.next_id.fetch_add(1, Ordering::SeqCst);
+        let resolved = std::fs::canonicalize(target)
+            .ok()
+            .filter(|resolved| resolved != target);
         let first = {
             let mut targets = lock(&inner.targets);
-            let list = targets.entry(target.to_path_buf()).or_default();
-            list.push((id, on_event));
-            list.len() == 1
+            let entry = targets.entry(target.to_path_buf()).or_default();
+            if entry.resolved.is_none() {
+                entry.resolved = resolved;
+            }
+            entry.held.push((id, on_event));
+            entry.held.len() == 1
         };
         if first {
             let started = {

@@ -114,11 +114,18 @@ impl Home {
 
     fn start(&self, watch: bool) -> (Engine, Receiver<Heard>) {
         let (tx, rx) = mpsc::channel();
+        #[cfg_attr(not(feature = "watch"), allow(unused_mut))]
         let mut options =
             EngineOptions::new(PathEnv::with_home(self.dir.path()), Arc::new(SystemClock));
+        #[cfg(feature = "watch")]
         if watch {
             options.watch = Some(Arc::new(nazar_core::watch::NotifyWatches::new()));
         }
+        #[cfg(not(feature = "watch"))]
+        assert!(
+            !watch,
+            "the watch accelerator is behind the `watch` feature"
+        );
         let engine = Engine::start(options, Sink(Mutex::new(tx))).unwrap();
         (engine, rx)
     }
