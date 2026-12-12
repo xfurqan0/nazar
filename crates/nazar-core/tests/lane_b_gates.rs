@@ -87,3 +87,39 @@ fn listed_never_opened_holds_in_the_source() {
         .1;
     assert!(captures.contains(r#"pub const NOT_A_CAPTURE: [&str; 1] = ["chain.json"];"#));
 }
+
+/// The project settings reader takes one key, `statusLine` (and inside it `command`), and
+/// names no other: not the permissions, the hooks, the environment, the model or the key
+/// helper a settings file also holds. The rule `packages/core/test/project-settings.test.ts`
+/// held the TypeScript reader to, as a static gate over the shipped half of the module.
+#[test]
+fn the_project_settings_reader_names_no_other_settings_key() {
+    let source = support::rust_sources(&support::src_dir())
+        .into_iter()
+        .find(|(path, _)| path.file_name().is_some_and(|n| n == "project_settings.rs"))
+        .map(|(_, text)| text)
+        .expect("src/project_settings.rs");
+    let shipped = source.split("\n#[cfg(test)]").next().unwrap_or_default();
+    for key in [
+        "permissions",
+        "hooks",
+        "\"env\"",
+        "\"model\"",
+        "apiKeyHelper",
+        "mcpServers",
+    ] {
+        let named: Vec<&str> = shipped
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .filter(|line| line.contains(key))
+            .collect();
+        assert!(
+            named.is_empty(),
+            "project_settings.rs names {key}: {named:?}"
+        );
+    }
+    assert!(
+        shipped.contains(r#".get("statusLine")"#),
+        "the one key it does read"
+    );
+}
