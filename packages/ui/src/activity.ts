@@ -192,7 +192,7 @@ export function agentActivity(agent: AgentActivityLike, now: number, frozen = fa
 /**
  * The class the canvas puts on a node's group. One class per activity, and the
  * renderer sets all five so exactly one is ever on — which is what keeps the
- * SSE diff path to a class toggle instead of a rebuilt node.
+ * per-snapshot diff path to a class toggle instead of a rebuilt node.
  */
 export function activityClass(activity: Activity): string {
   return `is-${activity}`;

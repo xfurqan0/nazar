@@ -150,9 +150,10 @@ export type CanvasMenuItem = (typeof CANVAS_MENU_ITEMS)[number]['id'];
  * a Tauri webview or belongs to a browser rather than to this page.
  *
  * *Open in browser* rather than *Open in new tab*, because that is the true
- * sentence in both modes: in a browser the machine's default handler opens a
- * new tab, and in the shell it opens the machine's browser, which is where an
- * external link was always meant to go.
+ * sentence: the application hands the link to the machine's browser (by name,
+ * through its allow-listed opener), which is where an external link was always
+ * meant to go. In the demo canvas outside the application, a script's headless
+ * browser, the page opens it itself.
  */
 export const LINK_MENU_ITEMS = [
   { id: 'open', labelKey: 'menu.openLink' },

@@ -27,8 +27,8 @@
  *   the mistake the form invited cannot be made any more. A session under the
  *   home directory reads `~/proj/app` on its card, so its tab is `~/proj/app`;
  *   nobody can type the expanded `/home/you/proj/app` at it, which would never
- *   have matched, because the browser has never been told what `~` stands for
- *   and asking the server to say would undo the one redaction that matters
+ *   have matched, because the canvas has never been told what `~` stands for
+ *   and asking the engine to say would undo the one redaction that matters
  *   most. {@link rootProblem} stays for a path that did not come from a card,
  *   which now means a stored or hand-edited one.
  * - A working directory longer than 80 characters arrives truncated with an

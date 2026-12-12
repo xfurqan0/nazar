@@ -2,12 +2,13 @@
  * What the browser remembers about the canvas: where each card sits, which
  * trees are folded away, and which tab a session belongs to.
  *
- * **This is browser storage and nothing else.** Nazar writes nothing to disk —
- * a static gate (`test/no-writes.test.ts`) fails the build if any shipped
- * source so much as imports a filesystem call that could write — so the answer
- * to "remember where I dragged that card" is `localStorage` on the page's own
- * origin, which is `http://127.0.0.1:<port>` and therefore as local as the rest
- * of the tool. Clearing site data resets the canvas and loses nothing else.
+ * **This is web storage and nothing else.** The pages write no file — a static
+ * gate (`test/no-writes.test.ts`) fails the build if one so much as imports
+ * from Node — so the answer to "remember where I dragged that card" is
+ * `localStorage` on the page's own origin, which is the application's
+ * (`http://tauri.localhost` on Windows, `tauri://localhost` elsewhere; up to
+ * 0.2.0 it was `http://127.0.0.1:<port>`, and nothing was carried across).
+ * Clearing it resets the canvas and loses nothing else.
  *
  * Everything here is pure over a `StorageLike`, which is one interface with
  * three methods. Tests hand it a `Map`; the page hands it `localStorage`. That

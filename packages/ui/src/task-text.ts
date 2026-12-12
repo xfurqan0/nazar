@@ -5,18 +5,19 @@
  * what. This is the one place the rule is relaxed, and the shape of the relaxing
  * is the point:
  *
- * - **Off, always, until somebody switches it on.** A fresh install, a new
- *   browser, a private window, a machine where storage was cleared: all of them
- *   show no task text. The default is never inherited from anywhere.
- * - **Per browser, and only this browser.** It lives in `localStorage` on the
- *   canvas's own origin, like the layout, the tabs, the notes and the card
- *   names. It is not sent anywhere, not written to disk by the server, and not
- *   shared with a second browser on the same machine.
- * - **The browser only gets to *ask*.** The server answers with task text only
- *   for a request that carries `?task=1`, and only when it was started without
- *   `--no-task-text`. A switch that is on in a browser talking to a server that
- *   refuses simply shows nothing, which is the correct precedence: the machine's
- *   owner outranks the page.
+ * - **Off, always, until somebody switches it on.** A fresh install, a
+ *   machine where storage was cleared, the one-time reset when the canvas moved
+ *   to the application's own origin: all of them show no task text. The default
+ *   is never inherited from anywhere.
+ * - **The canvas's own.** It lives in `localStorage` on the canvas's own
+ *   origin, like the layout, the tabs, the notes and the card names. It is not
+ *   sent anywhere and not written to disk.
+ * - **The canvas only gets to *ask*.** The engine adds task text only to an
+ *   answer the canvas asked for it (`task` on `state_subscribe`, `state_next`
+ *   and `history_open`), and only when the machine's switch — recording mode,
+ *   `taskText` in `desktop.json` — has not built it without the text. A switch
+ *   that is on here while recording mode is on simply shows nothing, which is
+ *   the correct precedence: the machine's owner outranks the page.
  *
  * The storage shape is the one every other preference in this package uses — a
  * versioned object rather than a bare `"true"` — so a later setting can join it
