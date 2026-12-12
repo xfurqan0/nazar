@@ -157,7 +157,7 @@ export class Shell {
     this.events = events;
   }
 
-  /** The shell hosting this page, or `undefined` in a browser. */
+  /** The shell hosting this page, or `undefined` outside the application (the demo canvas a script serves). */
   static detect(host: Window = window): Shell | undefined {
     const core = host.__TAURI__?.core;
     return typeof core?.invoke === 'function' ? new Shell(core, host.__TAURI__?.event) : undefined;

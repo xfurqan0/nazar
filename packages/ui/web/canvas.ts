@@ -4,8 +4,8 @@
  * One SVG, one `<g>` that carries the pan/zoom transform, and beneath it one
  * group per session that is created once and then only *updated*. Nothing is
  * rebuilt on a state change: a session that gained 900 output tokens rewrites
- * one text node. That is what keeps a wheel gesture at 60 fps while the SSE
- * stream is pushing snapshots underneath it.
+ * one text node. That is what keeps a wheel gesture at 60 fps while the engine
+ * is delivering snapshots underneath it.
  *
  * Every number on screen is exact and every absent number says `unknown`. The
  * two v1.1 fields (cost, context window) have no source yet, so they are not
@@ -401,8 +401,8 @@ export interface RenderOptions {
    * N-WP15a: draw the task line.
    *
    * The renderer never decides this for itself and never infers it from whether
-   * a `task` field happens to be present: the switch is the browser's, the
-   * server may refuse it, and the *measure* pass was given the same answer. A
+   * a `task` field happens to be present: the switch is the canvas's, the
+   * engine may refuse it (recording mode), and the *measure* pass was given the same answer. A
    * renderer that drew a line the measure pass had not budgeted for would put
    * text outside the card it was sized around.
    */
@@ -411,7 +411,7 @@ export interface RenderOptions {
 
 /**
  * Age of a write, measured against the clock rather than against the snapshot,
- * so "written 4s ago" keeps counting between two SSE frames.
+ * so "written 4s ago" keeps counting between two snapshots.
  */
 export function ageOf(writtenAt: number | undefined, now: number): number | undefined {
   if (writtenAt === undefined) return undefined;
@@ -841,7 +841,7 @@ export class CanvasRenderer {
     // One answer, four places. `activityOf` decides it; everything below only
     // draws it, and it draws it by toggling classes on a group that already
     // exists — a state change never rebuilds a node, which is what keeps the
-    // SSE path cheap.
+    // per-snapshot path cheap.
     const activity = sessionActivity(session, now, frozen);
     const waiting = activity === 'waiting';
     const ringX = box.width - CARD.pad - RING_RADIUS;

@@ -15,9 +15,9 @@
  * counts as the gesture it was. Until then the canvas is simply silent, and
  * `app.ts` says so once.
  *
- * The clip is served from the canvas's own origin, which is what `connect-src
- * 'self'` in the server's Content-Security-Policy allows and the whole of what
- * this page is allowed to ask the network for.
+ * The clip is embedded in the application and fetched from the canvas's own
+ * origin, which is what `connect-src 'self'` in the page's own
+ * Content-Security-Policy allows, and the whole of what this page may fetch.
  */
 import { SOUND_CLIP_URL, SoundPlayer } from '../src/sound.ts';
 

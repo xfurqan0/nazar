@@ -2734,7 +2734,7 @@ body {
  *
  * Below the scrolling list rather than inside it, so it does not move while the
  * list does and a keyboard user reaches it straight after the last row. Hidden
- * outright when the server reports no `nextOffset` — a disabled "load more" on
+ * outright when the engine reports no `nextOffset` — a disabled "load more" on
  * a complete listing would be a control that lies about there being more.
  */
 .nz-history__more {
