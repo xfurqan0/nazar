@@ -65,6 +65,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Nazar is a desktop application, and needs nothing else to run.** The data
+  engine — every reader of Claude Code's sessions, transcripts, subagents and
+  history, of Codex's rollouts, of the status-line captures and `limits.json`,
+  and the join that makes one snapshot of them — is now Rust
+  (`crates/nazar-core`) and runs inside the application, each reader on its own
+  thread. Up to 0.2.0 the desktop app started the canvas's Node server as a
+  child process and needed Node 22 on `PATH`; it now starts no server and needs
+  no Node, and the screen that said Node was missing is gone with it. What the
+  canvas draws is the same: the old server and the application were compared
+  on one prepared home — live state with task text off and on, the history list,
+  every id, and every past session opened — and gave the same JSON in 12 of 12
+  comparisons once clock stamps were set aside, and the same counts on a real
+  store.
+- **The canvas is the application's own page.** It used to be a page served by
+  that child over `http://127.0.0.1:<port>`; it is now `canvas/index.html`
+  inside the application, and reads the engine through the application's
+  commands instead of an event stream. The window opens straight onto it: the
+  starting screen that waited for the server is gone, and the canvas says
+  *connecting* until its first snapshot arrives.
+- **Your canvas starts afresh once.** The layout, tabs, projects, card names,
+  sticky notes, colours, theme, sounds and task-text choice the canvas keeps
+  were stored by the webview under the old page's address, which included the
+  port. The canvas now lives at the application's own address
+  (`http://tauri.localhost` on Windows, `tauri://localhost` on macOS and Linux),
+  so on the first launch of this version it starts with the canvas a new
+  install gets; nothing is carried over, and nothing else is lost — no session,
+  transcript or setting lives there. From then on the address does not depend
+  on a port and does not move again.
+- **Recording mode restarts the engine, not a server.** With *recording mode*
+  on (`"taskText": "off"` in `desktop.json`), the engine is rebuilt with readers
+  that never read the human turn's text, so it is not in the process at all; the
+  canvas's own *show task text* switch still applies on top, per request.
+- **`desktop.json` no longer keeps `port` or `remotes`.** A file written by an
+  earlier version still loads; the two keys are read past and dropped the next
+  time the file is written.
+- **A transcript append reaches the canvas faster where the filesystem can be
+  watched.** The poll every 2 s is still the floor, and a watch is still only an
+  accelerator on top of it; in the engine's own test a transcript append is in
+  the next snapshot in about 170 ms (a 100 ms debounce and 60 ms of coalescing)
+  rather than the 1–2 s the poll alone takes. A watch that cannot be set up
+  fails silently and leaves the poll to it.
 - **On Windows, the desktop app's canvas is now a webview inside the window
   rather than the window's own.** It is what lets the terminals above share the
   window with the canvas, and it changes the window everyone gets, the
@@ -85,6 +126,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- **The browser mode and the npm package.** `npx @xfurqan0/nazar` and
+  `npm install -g @xfurqan0/nazar` served the canvas to a browser from a Node
+  server; that server, its launcher (`nazar`) and the package are gone, and no
+  new version will be published to npm. The versions already there are not
+  touched. The flags went with them: `--port`, `--no-open`, `--no-task-text`
+  (and `NAZAR_TASK_TEXT=0`; recording mode is the switch now), `--no-codex` and
+  `--remote`.
+- **`nazar doctor`.** It was part of the Node command line. An empty canvas
+  still says why it is empty, and a card whose project overrides the status line
+  still says so, with what to change on hover.
+- **Other machines' agents, and Hermes.** `nazar --remote <host>`, which drew
+  another machine's sessions over `ssh`, is gone, and with it the desktop app's
+  *Remote hosts* field and the `@host` mark on a card. Hermes sessions were only
+  ever read on the far end of a remote connection, so they are gone too.
+  `docs/REMOTE.md` is removed.
+- **The desktop app's starting screen and its Node check.** There is no server
+  to wait for and no Node to look for.
+- **The TypeScript engine and server** (`packages/core`, `packages/server`,
+  `bin/`), with the scripts that only existed for them: the npm packaging and
+  its smoke test, and the TypeScript-against-Rust differential check, whose last
+  run compared 57,652 cases of the join with no difference. Their tests were
+  carried over to Rust first; `crates/nazar-core/PORTING.md` lists each one and
+  every deliberate difference.
 - **Every language but English.** Nazar is in English only: the Türkçe, 中文,
   한국어, Русский and Español translations, the picker under *Settings ·
   Language*, the guess from the browser's languages and the `?lang=` address
@@ -107,18 +171,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   start-with-Windows switch, recording mode and the ssh hosts (both of which
   restart the canvas server) and the jump — and, in the unreleased terminals
   module below, its switches.
-  The webview now goes only to the boot page and to
-  `http://127.0.0.1:<the port of the server the app started or adopted>`,
-  following that port when a restart changes it; every command the canvas
-  calls also checks that the calling page is on exactly that origin; and
-  `localhost` is no longer granted. The canvas's links were already opened with
-  `window.open`, which this does not touch.
+  The canvas is now the application's own page, so no loopback address is
+  granted anything: neither of the app's permission sets has a `remote` entry.
+  The canvas's webview may show `/canvas/index.html` on the application's
+  origin and nothing else, the terminals' webview `/panes.html` and nothing
+  else — the two pages share that origin, so the canvas page in the terminals'
+  webview would otherwise have held every terminal command. Every command the
+  canvas calls checks that the calling webview is the canvas's *and* that the
+  page in it is the canvas page.
+- **No port and no server.** Up to 0.2.0 the canvas was served on
+  `127.0.0.1` by a Node process behind a `Host` allow-list; any program on the
+  machine could connect to it. The application now listens on nothing, and the
+  canvas reaches the engine only through the application's commands.
+- **What the canvas reads is answered to the canvas alone.** The state, its
+  changes, ended sessions and history are each an answer to a request the
+  canvas made, never an event emitted to the window: Tauri still evaluates an
+  emitted payload into every webview listening with the default target, and
+  keeps a large channel message — and, on its fallback path, a large object
+  answer — in a queue any page in the app can fetch from by number. Every answer
+  is a JSON string, which Tauri hands straight back to the caller.
+- **The canvas's two links open through an allow-list.** A link in the canvas
+  used to be opened by the browser or the webview. The canvas now names one of
+  two links — the repository, or how to get usage limits — and the application
+  opens the address it holds for that name in your browser; no address the page
+  sends is ever opened.
+- **The canvas page carries its own strict policy**: `default-src 'none'`, no
+  inline script or style, scripts and styles from its own origin only, and
+  connections only to Tauri's two IPC addresses. Neither page loads anything
+  from outside the application.
 - **The desktop app's pages hold only the Tauri permissions they use.** Both the
   boot page and the canvas — in every desktop release so far, 0.2.0 included —
   were granted Tauri's `core:default`: its window, webview, tray, menu, image,
   path, app and resource commands and the right to emit events to any webview,
   none of which either page calls. Each now holds event listening and its own
-  commands, and nothing else.
+  commands, and nothing else; the boot page is gone.
 - **Terminals (unreleased, Windows):** a terminal's output can no longer be
   read by any webview but the terminals' own. Tauri 2.11 keeps a channel
   message too large to hand to its page directly in a queue the whole app
@@ -146,23 +232,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **`nazar doctor` counts only session folders as session folders.** Claude
-  Code 2.1.345 creates a folder beside the project folders — a project's name
-  followed by a dot and sixteen hex digits — holding only
-  `connector-downloads`, and the doctor counted that subfolder as a session
-  directory. A session directory is now one named after a session id. The
-  canvas and the history drawer were never affected: they list no session and
-  no project from such a folder.
 - **The desktop app's commands no longer trip the canvas's security policy.**
   Every call the canvas made to the desktop shell — whether the jump is
   offered, the start-with-the-system switch, recording mode, the remote hosts —
   was refused by the page's `connect-src 'self'` and logged as a violation
   before Tauri retried it another way. The calls worked; the console was full of
-  red, and red in a console is where the next real fault hides. The shell now
-  starts its server with `--shell-ipc`, which adds Tauri's two IPC addresses,
-  `ipc:` and `http://ipc.localhost`, to that one directive and nothing else. A
-  browser — `npx @xfurqan0/nazar` — never gets the flag and gets exactly the
-  policy it had.
+  red, and red in a console is where the next real fault hides. The canvas's
+  own policy now allows Tauri's two IPC addresses, `ipc:` and
+  `http://ipc.localhost`, in that one directive and nothing else.
 
 ## [0.2.0] — 2026-09-26
 
@@ -513,7 +590,7 @@ a transcript for.
   as a flag, so changing it restarts that server — the same mechanism recording
   mode uses, and for the same reason: what the canvas is reading should be
   visible on a command line rather than hidden in a file. New page:
-  [docs/REMOTE.md](docs/REMOTE.md).
+  [docs/REMOTE.md](https://github.com/xfurqan0/nazar/blob/v0.2.0/docs/REMOTE.md) (removed since, with the remote machines).
 
 - **Session registry.** A two-second poll of `~/.claude/sessions` that always
   runs, with `fs.watch` and a 100 ms debounce on top of it as the fast path,

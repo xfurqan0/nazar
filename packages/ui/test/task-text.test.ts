@@ -261,9 +261,9 @@ test('the two switches are in the markup and the styles have a rule for the line
   assert.ok(html.includes('id="task-text-toggle"'));
   assert.ok(html.includes('data-nz-t="settings.taskText"'));
   assert.ok(html.includes('data-nz-t="settings.taskTextNote"'));
-  // The hard switch is the shell's: it restarts the child server, and in a
-  // browser the same thing is a CLI flag. So it lives inside the group that is
-  // hidden unless `window.__TAURI__` is there.
+  // The hard switch is the shell's: it restarts the data engine, and outside
+  // the application there is no engine to restart. So it lives inside the
+  // group that is hidden unless `window.__TAURI__` is there.
   const shellGroup = html.slice(html.indexOf('id="shell-group"'), html.indexOf('id="auto-tabs"'));
   assert.ok(shellGroup.includes('id="recording-toggle"'), 'recording mode is shell-only');
   assert.ok(shellGroup.includes('data-nz-t="settings.recording"'));

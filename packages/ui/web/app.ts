@@ -500,8 +500,8 @@ class HoverCard {
             state: session.state,
           }),
     );
-    // N-WP15a. `session.task` is present only when this browser asked for it
-    // and the server agreed, so there is nothing more to decide here.
+    // N-WP15a. `session.task` is present only when this canvas asked for it
+    // and the engine reads task text, so there is nothing more to decide here.
     this.setTask(session.task);
     this.set('model', orUnknown(session.model));
     this.set('effort', orUnknown(session.effort));
@@ -867,8 +867,8 @@ function start(): void {
    * One variable, read once at start-up and written when the switch moves. It
    * reaches four places and they all have to agree on the same frame: the
    * *measure* pass (a node showing a task is one line taller), the *draw* pass,
-   * the SSE subscription (the server sends the field only for `?task=1`) and
-   * the history fetch. A disagreement between the first two draws a tree
+   * the state subscription (the engine adds the field only to an answer asked
+   * with `task`) and the history fetch. A disagreement between the first two draws a tree
    * outside its card; between the last two, a card whose task line appears live
    * and vanishes in history.
    */
@@ -913,24 +913,25 @@ function start(): void {
   });
 
   /*
-   * Re-open the SSE stream at a URL that matches the current setting.
+   * Subscribe again to the engine's state with the current setting.
    *
-   * The subscription's shape is fixed by the request that opened it — the
-   * server reads `?task=1` once, at subscribe — so changing the setting means
-   * a new connection rather than a new frame on the old one. Declared here and
-   * filled in at the bottom of this function, where the stream is created: the
-   * settings panel is built long before that and would otherwise have to be
+   * The subscription carries the setting — every `state_subscribe` and
+   * `state_next` asks with `task` — so changing it means a new subscription
+   * rather than a new answer on the old one. Declared here and filled in at the
+   * bottom of this function, where the subscription loop (`follow`) is created:
+   * the settings panel is built long before that and would otherwise have to be
    * moved for the sake of one call.
    *
-   * In demo mode there is no stream at all and this stays the no-op it starts
-   * as, which is correct — the demo data is already in the page.
+   * In demo mode, and anywhere outside the application, there is no subscription
+   * at all and this does nothing, which is correct — the demo data is already in
+   * the page.
    */
   let restartStream = (): void => {};
 
   /*
    * N-WP26: tell the desktop shell the tabs and which one is active, so a terminal opened
-   * in a project tab starts in that project's folder. A no-op in a browser and on a shell
-   * without the terminals module; filled in by the desktop block below, like
+   * in a project tab starts in that project's folder. A no-op outside the application and
+   * on a shell without the terminals module; filled in by the desktop block below, like
    * `restartStream` above. Every change to the tabs passes through `saveTabs`, so this is
    * the one place it has to be called from.
    */
@@ -940,7 +941,8 @@ function start(): void {
    * N-WP27: tell the desktop shell the live, local sessions and what their cards are called,
    * so a terminal pane a session runs in can wear its card's name and state, and so the jump
    * can show that pane. Sent only while the terminals module is on and only when the list
-   * changed (`src/pane-link.ts`); a no-op in a browser and everywhere the module is off.
+   * changed (`src/pane-link.ts`); a no-op outside the application and everywhere the module
+   * is off.
    * Filled in by the desktop block below, like `tellShellTabs`.
    */
   let tellShellSessions = (): void => {};
@@ -1073,16 +1075,16 @@ function start(): void {
    * N-WP15a: the everyday switch. N-WP15b: and it is a whole frame.
    *
    * Four things happen on a click and all four are needed. The choice is
-   * remembered for this browser; the switch is repainted; the stream is
-   * re-opened, because the server decides whether to send the field from the
-   * URL that subscribed; and the canvas goes through a **full pass** — measure,
+   * remembered for this canvas; the switch is repainted; the subscription is
+   * opened again, because the engine decides whether to send the field from
+   * the `task` the subscription asks with; and the canvas goes through a **full pass** — measure,
    * place, draw — exactly as if a snapshot had just landed.
    *
    * That last one is the whole of N-WP15b. Both card geometries move with the
    * setting now: a subagent node is a line taller (`AGENT.taskLine`) and so is
    * a session card's header (`CARD_TASK_LINE`), so a redraw that reused the
    * sizes of the previous frame would draw a taller header into a shorter card.
-   * `schedule()` is the same one frame every SSE snapshot asks for, and
+   * `schedule()` is the same one frame every snapshot asks for, and
    * `measureCards` is inside it, which is why there is no second measuring path
    * here to fall out of step with that one.
    *
@@ -1164,9 +1166,9 @@ function start(): void {
   if (shell !== undefined) {
     shellGroup.hidden = false;
     // The one sentence about double-clicking a card belongs with the shell too:
-    // in a browser there is no terminal to raise. N-WP21 gave it a second
-    // condition — a shell that cannot jump has no more use for the sentence
-    // than a browser does — and it is hidden again below if `shell_info` says
+    // outside the application there is no terminal to raise. N-WP21 gave it a
+    // second condition — a shell that cannot jump has no more use for the
+    // sentence than a page without one — and it is hidden again below if `shell_info` says
     // so, which is a frame later than this line and invisible either way.
     shellAbout.hidden = false;
     const paintAutostart = (on: boolean, platform: string): void => {
@@ -1228,19 +1230,19 @@ function start(): void {
 
     /*
      * N-WP15a: recording mode — the hard switch, and the one control here that
-     * changes what the machine does rather than what this browser shows.
+     * changes what the machine does rather than what this canvas shows.
      *
      * On means the shell writes `taskText: "off"` into `desktop.json` and
-     * **restarts the child server with `--no-task-text`**, so the readers come
-     * back up unable to take transcript text out of a file at all. That is why
+     * **restarts the data engine without task text**, so the readers come back
+     * up unable to take transcript text out of a file at all. That is why
      * it is worth a restart: a switch that only stopped sending the field would
      * leave the text in memory, and the sentence this mode exists to be able to
      * say is *nothing was read*.
      *
      * The shell answers with what the setting is **now**, and the button paints
      * that rather than what was asked for — the same rule as the autostart
-     * switch above, for the same reason. The stream is re-opened afterwards
-     * because the server behind it is a new process.
+     * switch above, for the same reason. The subscription is opened again
+     * afterwards because the engine behind it is a new one.
      */
     let recordingOn = false;
     const paintRecording = (on: boolean): void => {
@@ -1456,7 +1458,7 @@ function start(): void {
   let pendingFocus: string | undefined;
 
   /**
-   * The canvas draws one of two things. `live` is the SSE stream; `frozen` is
+   * The canvas draws one of two things. `live` is the engine's state; `frozen` is
    * one finished session read from disk. They share every node component and
    * every gesture — only the data and the styling differ.
    */
@@ -2198,7 +2200,7 @@ function start(): void {
        * start `claude`, which is the right answer to exactly one of the three
        * ways a canvas can be empty and nonsense for the other two — a moved
        * `CLAUDE_CONFIG_DIR` is not fixed by opening another terminal. The
-       * server now sends the same verdict `nazar doctor` prints, so the page
+       * engine sends the verdict `nazar doctor` used to print, so the page
        * can say which of the three it is and what to do about it.
        *
        * The generic hint is what shows when there is no diagnosis: an empty

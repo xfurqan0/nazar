@@ -10,7 +10,8 @@
  *    dependency; nothing it produces has a runtime dependency;
  * 4. copy `index.html` and `assets/` next to it.
  *
- * The output is `dist/web/`, which is the only directory the server serves.
+ * The output is `dist/web/`, which `scripts/build-desktop.mjs --stage` copies into
+ * `apps/desktop/shell/canvas/` for the application to embed as its own page.
  */
 import { execFileSync } from 'node:child_process';
 import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';

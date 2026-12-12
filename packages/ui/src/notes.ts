@@ -16,11 +16,10 @@
  * - **Plain text, capped at {@link MAX_NOTE_LENGTH}.** No markdown, no links,
  *   no HTML: the note is drawn into a `textarea` and read back out as a string,
  *   so there is nothing to sanitise because there is nothing to interpret.
- * - **It never leaves the browser.** `localStorage`, on the page's own
- *   `127.0.0.1` origin, exactly like the card positions and the tabs — Nazar
- *   writes nothing to disk and a static gate fails the build if it tries. So a
- *   note is not backed up, not synced, and not readable by anything but this
- *   browser profile. The README says so under Privacy, because a text box that
+ * - **It never leaves the page.** `localStorage`, on the application's own
+ *   origin, exactly like the card positions and the tabs — Nazar writes no file
+ *   of it, and the pages import nothing that could. So a note is not backed up,
+ *   not synced, and not readable by anything but the canvas's webview. The README says so under Privacy, because a text box that
  *   *looks* like it saves somewhere is a promise this tool cannot keep.
  *
  * Pure over a `StorageLike`, like `workspace.ts`: the tests hand it a `Map`,

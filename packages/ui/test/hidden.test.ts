@@ -1,7 +1,7 @@
 /**
  * WP4f: **clear finished subagents**, and the two things it must never do.
  *
- * It must not delete anything — the snapshot the server sent is what the next
+ * It must not delete anything — the snapshot the engine sent is what the next
  * frame will be built from again, so hiding has to be a filter and not a
  * mutation — and it must not break the tree, which means a finished agent that
  * spawned a *running* one stays, or its child would be orphaned on screen.

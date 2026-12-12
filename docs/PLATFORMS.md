@@ -1,10 +1,16 @@
 # Platforms
 
-Nazar is two programs sharing one canvas. **The browser one** — `npx @xfurqan0/nazar` —
-is Node and nothing else, and it has run the same on Windows, macOS and Linux since the
-first commit; the CI matrix builds and tests it on all three on every push. **The desktop
-one** is a Tauri shell around that same server, and it is the reason this file exists: it
-is a native application, so what it can do depends on which desktop it is standing on.
+Nazar is one program: a native desktop application, built with Tauri, with the data engine
+(`crates/nazar-core`, Rust) running inside it and the canvas as its own page. Up to 0.2.0
+there was a second, `npx @xfurqan0/nazar`, which served the same canvas to a browser from a
+Node server and ran the same everywhere; it is gone, and with it the one form of Nazar that
+did not depend on the desktop it ran on. So what Nazar can do now depends on which desktop
+it is standing on, and that is the reason this file exists.
+
+The engine itself is plain Rust with no platform API beyond the filesystem, a process
+probe and one child process (`claude agents --json`), and `cargo test -p nazar-core` runs
+on Windows, macOS, Linux and Linux arm64 on every push. The differences below are all in
+the window around it.
 
 This page says exactly what each of the three gets today. It is written so that nobody has
 to find out by installing.
@@ -13,12 +19,10 @@ to find out by installing.
 
 | | Windows | macOS | Linux |
 |---|---|---|---|
-| **Browser mode** (`npx @xfurqan0/nazar`) | yes | yes | yes |
 | **Desktop bundle** | `.exe` (NSIS, per-user install) | `.dmg` — one for Apple silicon, one for Intel | `.AppImage` and `.deb`, one pair per architecture; an `.rpm` builds but is not shipped |
 | **Architectures** | x86-64 | arm64 (Apple silicon) and x86-64 (Intel) | x86-64 and arm64 |
 | **Tray icon** | yes; left click shows the window, right click opens the menu | yes, in the menu bar, drawn as a template icon so it follows light and dark | yes, as an AppIndicator **menu only** — see below |
 | **Close minimises to the tray** | yes | yes | yes |
-| **No server left behind** | yes, a job object | yes, the child watches its parent | yes, `PR_SET_PDEATHSIG` and the same watch |
 | **Start at login** | yes, *start with Windows* | yes, *start with macOS* (a LaunchAgent) | yes, *start at login* (a `.desktop` entry in `~/.config/autostart`) |
 | **Jump to the terminal** | yes, including the right tab in Windows Terminal; a session running in one of the window's own terminals is shown there instead (N-WP27) | **not yet** | **no on Wayland** — the compositor forbids it; **not yet** on X11 |
 | **Terminals in the window** ([PANES.md](PANES.md)) | yes, behind a switch in the settings that is **off on install**, with two more for starting `claude` or `codex` in every new terminal, also off | **not yet** — the switches are not shown | **not yet** — the switches are not shown (N-WP29) |
@@ -29,9 +33,10 @@ to find out by installing.
 The desktop *bundles* for macOS and Linux come out of the `desktop bundle` job in
 `.github/workflows/ci.yml`, which runs on a `v*` tag or on `workflow_dispatch` and not on
 an ordinary push. A macOS runner costs ten times a Linux one per minute and none of these
-four artifacts decides whether a change is correct — the jobs that do (`build`, `pack
-smoke`, `shell logic`, `desktop shell — lint, build, test (linux)` and its arm64 sibling)
-run on every push.
+four artifacts decides whether a change is correct — the jobs that do (`build`, which
+builds and tests the two pages, `shell logic`, which tests `nazar-shell` and `nazar-core`
+on all three systems and on arm64, `desktop shell — lint, test` on Windows, and `desktop
+shell — lint, build, test (linux)` and its arm64 sibling) run on every push.
 
 The Linux shell itself is not in that arrangement any more. It is linted and **linked** on
 every push, because clippy is a check and not a link: it never asks whether the GTK,
@@ -113,7 +118,7 @@ tray interaction on Linux, and the window is opened from the menu rather than by
 the bead. On a desktop that shows no tray at all the icon is registered and simply never
 drawn: the application runs, and closing the window still hides it. Starting it a second
 time is what brings the window back — the shell is single-instance, and a second launch
-shows the first one's window instead of starting another server.
+shows the first one's window instead of starting another copy.
 
 **On GNOME, installing the extension is not the same as enabling it.** GNOME Shell has no
 status-notifier host of its own, and without one there is no `StatusNotifierWatcher` on
@@ -197,15 +202,28 @@ to rewrite the interpreter path of the binary it packs — so `--bundles appimag
 one form a plain Fedora install cannot produce.
 
 **Built and smoke-tested on Fedora 44**, GNOME Shell 50.4 on Wayland, with Node 22 and
-rustc 1.98: the crate compiles, the binary starts, the webview renders, the node server
-comes up as a child and the canvas is served, and the `.deb` and `.rpm` bundles build.
-The `.deb` installs in a Debian 12 container and the binary in it does not run there,
-which is the glibc floor above and not a packaging fault. That is a smoke test on one
-machine and one distribution, not a claim that Nazar is tested on Linux.
+rustc 1.98 — **on 0.2.0, the build that still served the canvas from a Node child**: the
+crate compiled, the binary started, the webview rendered, the node server came up as a
+child and the canvas was served, and the `.deb` and `.rpm` bundles built. The `.deb`
+installs in a Debian 12 container and the binary in it does not run there, which is the
+glibc floor above and not a packaging fault. That is a smoke test on one machine and one
+distribution, not a claim that Nazar is tested on Linux.
+
+**The desktop-only build has not been run by hand on Linux or macOS yet.** Since the engine
+moved into the application, the Linux shell is compiled, linked, linted and tested on
+every push (x86-64, and arm64 without the lints) and `nazar-core`'s tests pass on macOS,
+Linux and Linux arm64 there too, and the tag job builds the `.dmg`, `.AppImage` and `.deb`
+from the same code — but nobody has yet started one of those on a desktop and watched the
+canvas fill. What that run has to show is the canvas reaching its first snapshot from the
+in-process engine under WebKitGTK and WKWebView, whose IPC is not WebView2's, and the
+application's own origin there being `tauri://localhost`. Until it is done, the two rows
+above that say *yes* for macOS and Linux are the 0.2.0 build's answer.
 
 **What is in the `.deb`**, because a package nobody has opened is a claim rather than a
-fact: `/usr/bin/nazar-desktop`, the staged Node server under
-`/usr/lib/nazar-desktop/resources/server/`, `/usr/share/applications/nazar-desktop.desktop`
+fact — as it was opened for 0.2.0: `/usr/bin/nazar-desktop`, the staged Node server under
+`/usr/lib/nazar-desktop/resources/server/` (gone since: the pages are embedded in the binary and
+the bundle configuration names no resources; a desktop-only `.deb` has not been opened
+yet), `/usr/share/applications/nazar-desktop.desktop`
 — which `desktop-file-validate` passes without a word — and three icon sizes under
 `/usr/share/icons/hicolor/`. The control file names a maintainer with an address in it
 (`Cargo.toml`'s `authors`, which is where `tauri-bundler` reads it from) and lists
@@ -213,32 +231,24 @@ fact: `/usr/bin/nazar-desktop`, the staged Node server under
 the older library, as Fedora's does — one more reason the shipped package is built on
 Ubuntu.
 
-## Closing the shell, and what it takes with it
+## Closing the application
 
-The desktop shell runs the same server the browser mode runs, as a child process. Quitting
-kills it, and that is the easy half; the hard half is a shell that never gets to quit —
-killed from a task manager, crashed, or a desktop session ending underneath it. Each
-platform answers that differently, and until recently only one of them answered at all:
+There is nothing to leave behind. The engine is threads inside the application's own
+process, so quitting — or a crash, or a kill from a task manager — ends it with the window;
+there is no server, no port and no child to outlive it. The one process the engine starts
+is `claude agents --json`, every 25 seconds, and it is waited for under a 5-second
+deadline and killed past it. The terminals module on Windows is the exception it always
+was: every terminal is in a kill-on-close job object ([PANES.md](PANES.md)).
 
-- **Windows**: the child is in a job object marked kill-on-close. The kernel closes the
-  handle as it tears the process down and the job takes the child with it.
-- **Linux**: `prctl(PR_SET_PDEATHSIG, SIGTERM)`, set in the child between the fork and the
-  exec. The same guarantee from a different kernel.
-- **macOS and Linux both**: the server is started with `--exit-with-parent`, and watches
-  its own parent id. When an orphan is handed to a reaper the id changes, and the server
-  exits. It is about a second slower than a signal from the kernel and it is the only
-  answer macOS has, so Linux carries both.
-- **Every unix**: the child leads its own process group, so stopping the server also stops
-  the `ssh` processes a `--remote` session started underneath it.
-
-Before this, killing the shell on Linux left a node process holding the port it had been
-given, and the next launch found that port busy. If you are running an older build and see
-that, `pkill -f nazar.mjs` is the one-line answer.
+Builds up to 0.2.0 ran the canvas's server as a Node child and needed a guarantee per
+platform that it died with the shell (a job object on Windows, `PR_SET_PDEATHSIG` on
+Linux, a parent watch on macOS). If you are still running one of those on Linux and find
+its port busy after a crash, `pkill -f nazar.mjs` is the one-line answer.
 
 ## The jump, and why it stops at Windows
 
 Double-clicking a session card and having the terminal running that session come to the
-front is the one thing the desktop shell does that a browser tab cannot. It is
+front is the one thing the desktop shell does that a browser tab could not. It is
 **Windows-only today**, and everywhere else the canvas says so rather than offering a
 control that cannot answer: the card menu has no **Jump to terminal** entry and the
 double-click is an ordinary click.
@@ -275,6 +285,9 @@ that actually raises a window:
 ## Building it yourself
 
 The same script on all three, with the bundle kinds named explicitly:
+
+Node 22 or newer is needed for these steps and for nothing at run time: it builds the
+canvas and the grid page, which the crate then embeds.
 
 ```sh
 npm ci

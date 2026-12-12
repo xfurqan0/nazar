@@ -9,9 +9,9 @@
  *
  * Three rules shape this file, and each of them is a test next door:
  *
- * 1. **It hides, it does not delete.** The snapshot the server sent is
- *    untouched; this builds a filtered view of it for one frame. The next SSE
- *    frame carries every agent again, and so does the history panel, which
+ * 1. **It hides, it does not delete.** The snapshot the engine sent is
+ *    untouched; this builds a filtered view of it for one frame. The next
+ *    snapshot carries every agent again, and so does the history panel, which
  *    never reads the hidden set at all.
  * 2. **The tree stays a tree.** A finished agent that spawned a *running* one
  *    is not hidden, because hiding it would either orphan its child or take the

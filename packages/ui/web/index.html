@@ -140,7 +140,7 @@
       <!--
         N-WP26: the window's three views, when the desktop shell's terminals module is on —
         the canvas alone, the canvas and the terminals side by side, the terminals alone.
-        The grid has the same three in its own bar. Hidden in a browser, on a shell without
+        The grid has the same three in its own bar. Hidden outside the application, on a shell without
         the module, and while the module is off; `app.ts` paints it from the shell's answer.
       -->
       <div
@@ -421,10 +421,9 @@
                 <!--
                   N-WP15a: the hard switch, and the only control on this page
                   that changes what the *machine* does rather than what this
-                  browser shows. It restarts the child server with
-                  `--no-task-text`, so it is the shell's to offer and it is not
-                  drawn in a browser — there the same thing is a CLI flag, and a
-                  person running `npx` is already at a command line.
+                  canvas shows. It writes `taskText` into desktop.json and
+                  restarts the data engine without task text, so it is the
+                  shell's to offer and it is not drawn outside the application.
                 -->
                 <button
                   id="recording-toggle"
@@ -712,7 +711,7 @@
           </p>
           <!--
             N-WP20. Why the canvas is empty, and the one thing to do about it.
-            `nazar doctor` could always answer this; the page could not, so
+            `nazar doctor` (since removed) could answer this; the page could not, so
             somebody's first five minutes were a blank rectangle and the words
             "no sessions found". Both lines are written by `app.ts` from the
             catalogues and from `state.empty`, and both stay hidden whenever

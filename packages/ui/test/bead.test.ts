@@ -4,8 +4,8 @@
  * The maintainer picked direction 04 out of `docs/design/`, and applying it meant
  * writing the same sixteen rows of cells into six places: the design master, the shipped
  * `nazar.svg`, the grid in `src/bead.ts`, the inline paths in the canvas's `index.html`,
- * the inline paths in the desktop shell's boot page, and the Rust grid the tray icon
- * rasterises. That is exactly the shape of problem that ends with a logo that is subtly
+ * the inline paths in the desktop shell's boot page (gone since the canvas became the
+ * application's own page), and the Rust grid the tray icon rasterises. That is exactly the shape of problem that ends with a logo that is subtly
  * different in the tray than it is in the tab — so every copy is compared with the master
  * here, cell by cell, and the build fails on the first one that drifts.
  *

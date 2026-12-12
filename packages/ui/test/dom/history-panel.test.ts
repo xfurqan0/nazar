@@ -72,7 +72,7 @@ function history(sessionId: string): History {
   };
 }
 
-/** A transport backed by an array, paging exactly as the server does. */
+/** A transport backed by an array, paging exactly as the engine's `history_list` does. */
 function pagingTransport(rows: readonly HistorySummary[]): {
   transport: HistoryTransport;
   calls: { limit: number; offset: number }[];
@@ -134,7 +134,7 @@ test('N-WP20: a 201-session store shows 200 rows, and "load more" reaches the 20
 
   // The bug, stated as an assertion: one page, and the 201st is not on screen.
   assert.equal(shownIds(host).length, 200, 'the first page is 200 rows');
-  assert.equal(panel.hasMore, true, 'the server said there was more');
+  assert.equal(panel.hasMore, true, 'the engine said there was more');
   assert.equal(shownIds(host).includes('session-200'), false);
 
   const more = moreButton(host);

@@ -18,8 +18,8 @@
  * 3. **Five seconds of silence after the page opens.** The one burst that is
  *    purely an artefact: reconnecting, reloading, or opening the canvas for the
  *    first time must not ring for work that finished while nobody was watching.
- *    The server's own event stream already does most of this — an event is heard
- *    by whoever is listening at the time and is never replayed — and this closes
+ *    The engine's delivery already does most of this — an ending is answered
+ *    to the subscriptions open at the time and is never replayed — and this closes
  *    the remaining gap, which is a session that ends in the same second the page
  *    is loading.
  * 4. **Quiet hours.** Wall-clock local time, nazar-tray's semantics exactly

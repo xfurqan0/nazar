@@ -22,7 +22,7 @@
  * N-WP20 added two more, both of them "what the screen shows must be true":
  *
  * - **The listing reaches the whole store.** It used to ask for 200 rows and
- *   stop, on a store the server was already telling it had more — the drawer
+ *   stop, on a store the server (now the engine) was already telling it had more — the drawer
  *   said "200 of 1 340" and offered no way to the other 1 140. Pages are now
  *   appended, by a button and by scrolling to the end of the list.
  * - **Only the newest request may write to the screen.** Selecting A and then B
@@ -402,7 +402,7 @@ export class HistoryPanel {
       }),
     );
 
-    // N-WP20. Shown whenever the server says more follow, and labelled with how
+    // N-WP20. Shown whenever the engine says more follow, and labelled with how
     // many: "load more" alone leaves somebody guessing whether it is two rows
     // or two thousand.
     const remaining = Math.max(0, page.total - shown);
@@ -420,7 +420,7 @@ export class HistoryPanel {
       const section = html('section', 'nz-history__group');
       const heading = html('h3', 'nz-history__project');
       // WP4g. The slug stays: it is the directory these transcripts are
-      // actually in, and it is what `nazar doctor` prints. The project name
+      // actually in, as `~/.claude/projects` lists it. The project name
       // goes in front of it, and only when the user has made one.
       const projectName = this.projectNameFor(group.project);
       setText(heading, projectName ?? group.project);

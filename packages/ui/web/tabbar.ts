@@ -383,8 +383,9 @@ export interface CardMenuOptions {
   /** WP4g: undo a manual move and let the project rule decide again. */
   readonly onFollowProject: (sessionId: string) => void;
   /**
-   * Bring the terminal running this session to the front. Absent in browser mode, where
-   * the entry is not drawn at all rather than drawn and refused: a menu item that can
+   * Bring the terminal running this session to the front. Absent where nothing can jump
+   * (outside the application, or a platform with no jump yet), where the entry is not
+   * drawn at all rather than drawn and refused: a menu item that can
    * never work is worse than one that is not there.
    */
   readonly onJump?: (sessionId: string) => void;

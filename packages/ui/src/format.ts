@@ -256,7 +256,7 @@ export function captureBlockedLabel(): string {
   return t('card.captureBlocked');
 }
 
-/** The whole explanation, on hover, and the fix. `nazar doctor` names the file. */
+/** The whole explanation, on hover, and the fix. */
 export function captureBlockedNote(): string {
   return t('card.captureBlockedNote');
 }

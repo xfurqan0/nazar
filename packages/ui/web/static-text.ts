@@ -6,9 +6,9 @@
  *    them once before the first frame. The markup carries no sentence of its
  *    own, so every word on the page is in one file and `strings.test.ts` can
  *    check each key the page names exists.
- * 2. **Sentences with something inside them.** *Nazar 0.1.0 — empty canvas? Run
- *    `nazar doctor` in a terminal* has a version number and a `<code>` in the
- *    middle of it, so the template keeps its `{slot}` placeholders and
+ * 2. **Sentences with something inside them.** *start `claude` in a terminal —
+ *    the canvas fills itself in about a second* has a `<code>` in the middle of
+ *    it, so the template keeps its `{slot}` placeholders and
  *    {@link applyStatic} interleaves the real elements.
  * 3. **The tab title** (N-WP15): the tagline.
  */

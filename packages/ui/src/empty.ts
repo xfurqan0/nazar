@@ -8,8 +8,9 @@
  * one whose session files were all leftovers from runs that ended, the page was
  * confidently telling somebody to do a thing that would not help.
  *
- * `nazar doctor` has always been able to tell those three apart. The server now
- * sends the same verdict (`StateSnapshot.empty`), and this turns it into the two
+ * `nazar doctor` could always tell those three apart (it went with the Node
+ * command line). The engine sends the same verdict (`StateSnapshot.empty`),
+ * and this turns it into the two
  * lines the page shows: **why**, and **the one thing to do next**. Split into a
  * pure function rather than written inline in the renderer so the mapping can be
  * driven directly — with a diagnosis — instead of
