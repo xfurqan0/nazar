@@ -265,7 +265,6 @@ impl CommandRunner {
     }
 
     /// This runner as the closure the registry takes.
-    #[must_use]
     pub fn into_runner(self) -> AgentsRunner {
         Box::new(move || self.run())
     }
@@ -273,7 +272,6 @@ impl CommandRunner {
 
 /// The runner for the real `claude agents --json`, with the shipped budget. For the shell;
 /// tests never call it.
-#[must_use]
 pub fn default_runner() -> AgentsRunner {
     CommandRunner::default().into_runner()
 }
