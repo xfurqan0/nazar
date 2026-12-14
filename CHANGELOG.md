@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] — 2026-12-14
+
 ### Added
 
 - **Terminals in the desktop app's window, on Windows, behind a switch that is
@@ -169,7 +171,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on `127.0.0.1` and `localhost`: a page from another program's local server,
   had it ever been loaded there, could have used every one of them — the
   start-with-Windows switch, recording mode and the ssh hosts (both of which
-  restart the canvas server) and the jump — and, in the unreleased terminals
+  restart the canvas server) and the jump — and, in the new terminals
   module below, its switches.
   The canvas is now the application's own page, so no loopback address is
   granted anything: neither of the app's permission sets has a `remote` entry.
@@ -205,14 +207,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   path, app and resource commands and the right to emit events to any webview,
   none of which either page calls. Each now holds event listening and its own
   commands, and nothing else; the boot page is gone.
-- **Terminals (unreleased, Windows):** a terminal's output can no longer be
+- **Terminals (new in this release, Windows):** a terminal's output can no longer be
   read by any webview but the terminals' own. Tauri 2.11 keeps a channel
   message too large to hand to its page directly in a queue the whole app
   shares, and any webview could fetch from it by number with a command no
   permission covers; a page in the canvas's webview could have taken chunks of
   terminal output, and a terminal whose chunk was taken stopped. Every output
   message is now small enough to be handed to the terminals' page directly, so
-  no terminal byte ever enters that queue. In the same unreleased module: a
+  no terminal byte ever enters that queue. In the same module, before it was ever released: a
   terminal still opening when its page reloads, or when the module is switched
   off, is ended instead of running on unseen; `claude` or `codex` started
   through an npm `.cmd` shim can no longer run a `node.cmd` planted in the
@@ -1438,6 +1440,7 @@ transcript starts; transcript writes are asynchronous, so totals lag by seconds
 and the age of the last write is shown; history reaches back only as far as
 Claude Code's own retention. See the README for the full list.
 
-[Unreleased]: https://github.com/xfurqan0/nazar/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/xfurqan0/nazar/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/xfurqan0/nazar/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/xfurqan0/nazar/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/xfurqan0/nazar/releases/tag/v0.1.0

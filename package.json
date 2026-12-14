@@ -1,6 +1,6 @@
 {
   "name": "nazar-pages",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Nazar's two pages, the canvas and the terminals' grid, and their tests. The application is apps/desktop; nothing here is published.",
   "license": "MIT",
