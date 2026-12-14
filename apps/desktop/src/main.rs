@@ -239,6 +239,8 @@ fn main() {
             app.manage(data::Data::default());
             // Managed whether or not the panes page exists, so the pane commands always
             // have their state; without the page there is no webview they are granted to.
+            // Off Windows the type is a unit struct, and one spelling serves both.
+            #[allow(clippy::default_constructed_unit_structs)]
             app.manage(panes::Terminals::default());
             app.manage(switches::Switches::new(runtime));
             // N-WP27: the links, in memory only; its worker starts with the module.
