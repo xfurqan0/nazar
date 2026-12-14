@@ -224,6 +224,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a path when a terminal cannot be opened — a folder that will not open falls
   back to home and says so, and a `~` root cannot leave the home folder through
   a drive letter or `..`.
+- **`cookie` 0.18.4.** The version Tauri brought in, 0.18.2, has an advisory:
+  a private cookie jar's nonces can repeat in a process that forks. Nazar keeps
+  no private cookies and never forks, so nothing it does was affected; the
+  dependency is moved past it all the same.
 - **The desktop app on Windows loads libraries by name only from its own
   folder and System32.** It calls `SetDefaultDllDirectories` before anything
   else, so a DLL dropped in the folder Nazar was started from, or in any folder
